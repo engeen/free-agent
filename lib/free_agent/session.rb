@@ -61,6 +61,31 @@ module FreeAgent
       end
     end
 
+    def branch
+      lock do
+        parent = File.dirname(path)
+        target = File.join(parent, SecureRandom.uuid)
+        Dir.mktmpdir(".branch-", parent) do |staging|
+          # Publish the whole copy at once so sessions/-c never sees a partial fork.
+          copy = File.join(staging, "session")
+          Dir.mkdir(copy, 0o700)
+          names = %w[state.json transcript.json journal.jsonl outputs images] + Dir.children(path).grep(/\Atranscript-.*\.json\z/)
+          names.each do |name|
+            src = file(name)
+            FileUtils.cp_r(src, copy) if File.exist?(src) && !File.symlink?(src)
+          end
+          child = self.class.new(copy)
+          child.reload
+          child.adopt_edit
+          child.state["parent_session"] = File.basename(path)
+          child.state["status"] = "idle"
+          child.publish
+          File.rename(copy, target)
+        end
+        self.class.open(File.basename(target))
+      end
+    end
+
     def reload
       @state = JSON.parse(File.read(file("state.json")))
     end

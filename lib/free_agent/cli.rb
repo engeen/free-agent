@@ -17,6 +17,7 @@ module FreeAgent
         o.banner = "Usage: free-agent [options] [sessions | models | restart]"
         o.on("-p", "--prompt TEXT", "Run once; use - for stdin") { |v| @prompt = v }
         o.on("-c", "--continue", "Continue the latest session here") { @recent = true }
+        o.on("--fork", "--fork-session", "Continue in a copy of the selected session") { @fork = true }
         o.on("--resume ID") { |v| @id = v }
         o.on("--json", "Print JSON events") { @json = true }
         o.on("--model ID") { |v| @overrides["model"] = v }
@@ -92,7 +93,9 @@ module FreeAgent
         raise ArgumentError, "No session in this directory" unless path
         @id = File.basename(File.dirname(path))
       end
+      raise ArgumentError, "--fork requires --resume ID or -c" if @fork && !@id
       @s = @id ? Session.open(@id) : Session.create(config.merge("workdir" => Dir.pwd))
+      @s = @s.branch if @fork
       @project = Project.new(@s.state.fetch("config").fetch("workdir"))
       if !@id && !@prompt && $stdin.tty? && !Settings.read.fetch("projects", {}).key?(@project.root)
         warn "Load project instructions and skills from #{@project.root}? [y/N]"
@@ -159,6 +162,13 @@ module FreeAgent
         next if line.empty?
         case line
         when "/quit", "/exit" then break
+        when "/fork", "/branch"
+          if @s.state.fetch("items").empty?
+            warn "Send a message before forking"
+          else
+            @s = @s.branch
+            event("session", id: File.basename(@s.path))
+          end
         when "/undo", "/diff"
           @s.lock do
             snapshots = Snapshots.new(@s)
