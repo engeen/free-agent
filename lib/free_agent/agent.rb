@@ -285,6 +285,9 @@ module FreeAgent
               emit("tool_start", name: call["name"], description: description)
               result = case call["name"]
               when "bash" then cfg.fetch("bash_enabled", true) ? Bash.new(session).run(args, i + 1) : "Bash disabled"
+              when "attach_file"
+                raise ArgumentError, "Attachment delivery unavailable" unless cfg["context_mode"] == "programmatic"
+                deliver_file(*@files.workspace_text(args.fetch("filename", nil)), state)
               when "ask_user" then "Supply a nonempty question and up to six short text choices."
               when "ask_model" then consult_model(cfg, args, state)
               else mcp.call(call["name"], args)

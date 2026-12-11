@@ -29,6 +29,17 @@ module FreeAgent
       end
     end
 
+    def workspace_text(filename)
+      raise ArgumentError, "Expected a filename" unless filename.is_a?(String)
+      name = safe_name(filename.delete_prefix("/workspace/"))
+      mime = TYPES[File.extname(name).downcase]
+      raise ArgumentError, "Choose CSV, JSON, Markdown or plain text" unless mime&.start_with?("text/") || mime == "application/json"
+      bytes = read_regular(File.join(@session.state.fetch("config").fetch("workdir"), name))
+      text = bytes.force_encoding(Encoding::UTF_8)
+      raise ArgumentError, "Expected a UTF-8 text file" unless text.valid_encoding? && !text.include?("\0")
+      [bytes, name, mime]
+    end
+
     def edit_sources
       if (name = @session.state["last_edited_image"])
         bytes = read_regular(@session.file("artifacts/#{safe_name(name)}"))

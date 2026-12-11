@@ -35,6 +35,11 @@ module FreeAgent
       schemas = [{name: "ask_user", description: "Pause for the user when missing information materially changes the task. Ask one specific question; optionally suggest short answers. Call this tool alone.",
         parameters: {type: "object", properties: {question: {type: "string"}, choices: {type: "array", maxItems: 6, items: {type: "string"}}},
           required: ["question"], additionalProperties: false}}]
+      if cfg["context_mode"] == "programmatic"
+        schemas << {name: "attach_file", description: "After creating a requested CSV, JSON, Markdown or text file with Bash, call this tool to attach it to the user reply. A sandbox link alone does not deliver a file.",
+          parameters: {type: "object", properties: {filename: {type: "string", description: "File in the /workspace root"}},
+            required: ["filename"], additionalProperties: false}}
+      end
       schemas.concat(@extra_tools)
       schemas << Bash::SCHEMA if cfg.fetch("bash_enabled", true)
       catalog = cfg.fetch("model_catalog", {})
