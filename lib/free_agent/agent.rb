@@ -5,15 +5,17 @@ require_relative "snapshots"
 
 module FreeAgent
   class Agent
-    PRICES = JSON.parse(File.read(File.join(__dir__, "pricing.json"))).freeze
+    PRICES = Usage::PRICES
     attr_reader :session
     def initialize(session, inbox: nil, &events)
       @inbox = inbox
       @session = session
+      @audit = Audit.for(session)
       @events = events || ->(*) {}
     end
 
     def emit(type, data = {})
+      @audit&.action(type, data)
       session.journal(type, data)
       @events.call(type, data)
     end
@@ -23,23 +25,10 @@ module FreeAgent
     end
 
     def meter(state, usage)
-      cached = usage.dig("input_tokens_details", "cached_tokens") || usage.dig("prompt_tokens_details", "cached_tokens") || usage.fetch("cache_read_input_tokens", 0)
-      input = usage["input_tokens"] || usage.fetch("prompt_tokens", 0)
-      input += cached + usage.fetch("cache_creation_input_tokens", 0) if %w[anthropic azure-claude bedrock vertex-claude].include?(state.dig("config", "provider"))
-      output = usage["output_tokens"] || usage.fetch("completion_tokens", 0)
-      state["input"] += input
-      state["cached"] += cached
-      state["output"] += output
       cfg = state.fetch("config")
-      rates = cfg["pricing_per_token"] || PRICES[cfg["model"]]
-      if rates
-        rates = rates.fetch("long", rates) if input > rates.fetch("long_above", 272_000)
-        written = usage["cache_creation_input_tokens"] || usage.dig("input_tokens_details", "cache_write_tokens") || 0
-        amount = [input - cached - written, 0].max * rates.fetch("input", 0) + cached * rates.fetch("cached_input", 0) +
-                 written * rates.fetch("cache_write", rates.fetch("input", 0)) + output * rates.fetch("output", 0)
-      else
-        amount = usage["cost_usd"]
-      end
+      counts = Usage.calculate(cfg, usage)
+      input, amount = counts.values_at(:input, :cost_usd)
+      %w[input cached output].each { |key| state[key] += counts.fetch(key.to_sym) }
       state["cost"] += amount if amount
       state["context_tokens"] = input
       cost = amount ? format(" | $%.4f", state["cost"]) : ""
@@ -72,7 +61,7 @@ module FreeAgent
       session.lock do
         state = session.state
         cfg = state.fetch("config")
-        provider = Provider.new(cfg, inbox: @inbox)
+        provider = Provider.new(cfg, inbox: @inbox, audit: @audit)
         session.adopt_edit
         recover(state)
         snapshots = Snapshots.new(session)

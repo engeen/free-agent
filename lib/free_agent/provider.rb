@@ -1,6 +1,7 @@
 require "json"
 require "net/http"
 require "uri"
+require_relative "audit"
 require_relative "bash"
 require_relative "stream"
 require_relative "settings"
@@ -20,7 +21,8 @@ module FreeAgent
   class Provider
     attr_reader :cfg
 
-    def initialize(cfg, inbox: nil)
+    def initialize(cfg, inbox: nil, audit: nil)
+      @audit = audit
       @inbox = inbox
       @cfg = Services.resolve(cfg) if cfg["provider"]
       @cfg ||= cfg
@@ -99,15 +101,26 @@ module FreeAgent
         http.read_timeout = cfg.fetch("stream_idle_timeout_ms", 300_000) / 1000.0
         req = (body ? Net::HTTP::Post : Net::HTTP::Get).new(uri.request_uri, headers)
         req.body = JSON.generate(body) if body
-        http.request(req) do |res|
-          raise APIError.new(res.code.to_i, res.body.to_s[0, 1000]) unless res.is_a?(Net::HTTPSuccess)
-          if res["content-type"].to_s.include?("text/event-stream")
-            stream = Stream.new(cfg.fetch("provider"), &listener)
-            res.read_body { |chunk| stream.feed(chunk) }
-            return stream.finish
+        operation = lambda do |outcome|
+          http.request(req) do |res|
+            outcome[:status] = res.code.to_i
+            unless res.is_a?(Net::HTTPSuccess)
+              begin
+                outcome[:response] = JSON.parse(res.body.to_s)
+              rescue JSON::ParserError
+                outcome[:response] = res.body.to_s
+              end
+              raise APIError.new(res.code.to_i, res.body.to_s[0, 1000])
+            end
+            if res["content-type"].to_s.include?("text/event-stream")
+              stream = Stream.new(cfg.fetch("provider"), &listener)
+              res.read_body { |chunk| stream.feed(chunk) }
+              break stream.finish
+            end
+            break JSON.parse(res.body)
           end
-          return JSON.parse(res.body)
         end
+        @audit ? @audit.request(uri, body, cfg, &operation) : operation.call({})
       rescue IOError, SystemCallError, SocketError, Timeout::Error, APIError => e
         raise if e.is_a?(APIError) && !([408, 429].include?(e.status) || e.status >= 500)
         raise if attempt >= cfg.fetch("request_max_retries", 4)
