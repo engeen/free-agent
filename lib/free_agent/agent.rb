@@ -24,13 +24,12 @@ module FreeAgent
       {"type" => "message", "role" => "user", "content" => [{"type" => "input_text", "text" => text}]}
     end
 
-    def meter(state, usage)
-      cfg = state.fetch("config")
+    def meter(state, usage, cfg = state.fetch("config"), primary: true)
       counts = Usage.calculate(cfg, usage)
       input, amount = counts.values_at(:input, :cost_usd)
       %w[input cached output].each { |key| state[key] += counts.fetch(key.to_sym) }
       state["cost"] += amount if amount
-      state["context_tokens"] = input
+      state["context_tokens"] = input if primary
       cost = amount ? format(" | $%.4f", state["cost"]) : ""
       window = cfg["context_window"] ? "/#{cfg['context_window']}" : ""
       format("[harness] turn %d | context %d%s tokens | total in %d (cached %d) out %d%s | %.1f min elapsed",
@@ -57,10 +56,27 @@ module FreeAgent
       {"type" => "function_call_output", "call_id" => call.fetch("call_id"), "output" => text}
     end
 
+    def consult_model(cfg, args, state)
+      entry = cfg.fetch("model_catalog", {}).fetch(args.fetch("profile")) { raise ArgumentError, "Unknown model profile" }
+      prompt = args.fetch("prompt")
+      raise ArgumentError, "Expected a question" unless prompt.is_a?(String) && !prompt.strip.empty?
+      return "Cost limit reached" if cfg["max_cost_usd"] && state["cost"] >= cfg["max_cost_usd"]
+      provider = Provider.new(entry, audit: @audit)
+      output, usage, incomplete = provider.complete([note(prompt)], "Answer the supplied question.", tools: false)
+      meter(state, usage, entry, primary: false)
+      text = output.flat_map { |item| Array(item["content"]) }.filter_map { |part| part["text"] }.join
+      incomplete ? "#{text} [incomplete]" : text
+    rescue APIError, IOError, SystemCallError, Timeout::Error
+      "The selected model could not complete this request"
+    end
+
     def run(prompt = nil)
       session.lock do
         state = session.state
         cfg = state.fetch("config")
+        if ENV.key?(Connections::ENV_NAME)
+          cfg.merge!(Settings.read.slice("connection", "model_catalog", "bash_enabled"))
+        end
         provider = Provider.new(cfg, inbox: @inbox, audit: @audit)
         session.adopt_edit
         recover(state)
@@ -132,8 +148,17 @@ module FreeAgent
             begin
               args = JSON.parse(call.fetch("arguments"))
               raise ArgumentError, "Expected a JSON object" unless args.is_a?(Hash)
-              emit("tool_start", name: call["name"], description: args["description"])
-              result = call["name"] == "bash" ? Bash.new(session).run(args, i + 1) : "Unknown tool #{call['name']}"
+              description = args["description"]
+              if call["name"] == "ask_model"
+                label = cfg.dig("model_catalog", args["profile"], "label")
+                description = "Консультация с моделью #{label}" if label
+              end
+              emit("tool_start", name: call["name"], description: description)
+              result = case call["name"]
+              when "bash" then cfg.fetch("bash_enabled", true) ? Bash.new(session).run(args, i + 1) : "Bash disabled"
+              when "ask_model" then consult_model(cfg, args, state)
+              else "Unknown tool #{call['name']}"
+              end
             rescue JSON::ParserError, ArgumentError => e
               result = e.message
             end

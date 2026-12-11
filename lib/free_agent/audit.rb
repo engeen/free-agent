@@ -2,6 +2,7 @@ require "time"
 require "base64"
 require "securerandom"
 require_relative "usage"
+require_relative "connections"
 
 module FreeAgent
   class Audit
@@ -16,6 +17,11 @@ module FreeAgent
       login, key = ENV.values_at("FREE_BOT_PROVIDER_LOGIN", "FREE_BOT_PROVIDER_KEY")
       @secrets = [key, login].compact.reject(&:empty?)
       @secrets.unshift(Base64.strict_encode64("#{login}:#{key}")) if login && key
+      Connections.entries.each_value do |entry|
+        key, login = entry.values_at("api_key", "login")
+        @secrets.concat([key, login].compact.reject(&:empty?))
+        @secrets.unshift(Base64.strict_encode64("#{login}:#{key}")) if login && key
+      end
     end
 
     def action(type, data)

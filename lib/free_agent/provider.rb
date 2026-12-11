@@ -2,6 +2,7 @@ require "json"
 require "net/http"
 require "uri"
 require_relative "audit"
+require_relative "connections"
 require_relative "bash"
 require_relative "stream"
 require_relative "settings"
@@ -30,23 +31,31 @@ module FreeAgent
 
     def complete(items, instructions, tools: true, &listener)
       protocol = cfg.fetch("provider")
-      schema = Bash::SCHEMA
+      schemas = []
+      schemas << Bash::SCHEMA if cfg.fetch("bash_enabled", true)
+      catalog = cfg.fetch("model_catalog", {})
+      if catalog.any?
+        schemas << {name: "ask_model", description: "Ask a configured model a self-contained question. " +
+          catalog.map { |id, entry| "#{id}: #{entry['label']} (#{entry['model']})" }.join(", "),
+          parameters: {type: "object", properties: {profile: {type: "string", enum: catalog.keys}, prompt: {type: "string"}},
+            required: %w[profile prompt], additionalProperties: false}}
+      end
       case protocol
       when "openai-responses"
         suffix = "/responses"
         body = {model: cfg.fetch("model"), input: items, instructions: instructions,
-                tools: [schema.merge(type: "function")], store: false}
+                tools: schemas.map { |schema| schema.merge(type: "function") }, store: false}
         body[:reasoning] = {effort: cfg["reasoning_effort"]} if cfg["reasoning_effort"]
       when "openai-chat"
         suffix = "/chat/completions"
         body = {model: cfg.fetch("model"), messages: [{"role" => "system", "content" => instructions}] + chat(items),
-                tools: [{type: "function", function: schema}]}
+                tools: schemas.map { |schema| {type: "function", function: schema} }}
         body.merge!(cfg.fetch("request_extra", {}).transform_keys(&:to_sym))
       when "anthropic"
         suffix = "/messages"
         messages = anthropic(items)
         body = {model: cfg.fetch("model"), system: instructions, messages: messages,
-                tools: [{name: "bash", description: schema[:description], input_schema: schema[:parameters]}],
+                tools: schemas.map { |schema| {name: schema[:name], description: schema[:description], input_schema: schema[:parameters]} },
                 max_tokens: cfg.fetch("max_output_tokens", 8192)}
       else
         raise ArgumentError, "Unknown provider #{protocol}"
@@ -56,7 +65,7 @@ module FreeAgent
         suffix = "/publishers/anthropic/models/#{model}:streamRawPredict"
         body[:anthropic_version] = "vertex-2023-10-16"
       end
-      body.delete(:tools) unless tools
+      body.delete(:tools) unless tools && schemas.any?
       body[:stream] = true
       body[:stream_options] = {include_usage: true} if protocol == "openai-chat"
       raw = request(suffix, body, steerable: tools && protocol == "openai-responses", &listener)
@@ -71,7 +80,12 @@ module FreeAgent
       raise ArgumentError, "Expected an HTTP endpoint" unless uri.is_a?(URI::HTTP)
       headers = {"Content-Type" => "application/json"}
       headers["anthropic-version"] = "2023-06-01" if anthropic
-      if %w[vertex vertex-claude].include?(cfg["service"])
+      if ENV.key?(Connections::ENV_NAME)
+        unless uri.is_a?(URI::HTTPS) || %w[localhost 127.0.0.1 ::1].include?(uri.hostname)
+          raise ArgumentError, "Use HTTPS to send credentials"
+        end
+        headers.merge!(Connections.authorization(cfg, base))
+      elsif %w[vertex vertex-claude].include?(cfg["service"])
         headers["Authorization"] = "Bearer #{Services.google_token}"
       elsif cfg["auth"] != "none"
         variable = cfg["api_key_env"]
