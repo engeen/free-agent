@@ -20,6 +20,8 @@ module FreeAgent
         o.on("-c", "--continue", "Continue the latest session here") { @recent = true }
         o.on("--fork", "--fork-session", "Continue in a copy of the selected session") { @fork = true }
         o.on("--resume ID") { |v| @id = v }
+        o.on("--control-stdio", "JSON-line prompt and clarification checkpoints on stdin (with --json)") { @control = true }
+        o.on("--answer-call ID", "Answer a pending ask_user call in the resumed session") { |id| @answer_call = id }
         o.on("--prompt-json", "Read text and image data URLs from JSON on stdin with -p -") { @prompt_json = true }
         o.on("--json", "Print JSON events") { @json = true }
         o.on("--context-mode MODE", %w[project programmatic], "Initial context: project or programmatic") { |v| @overrides["context_mode"] = v }
@@ -40,6 +42,7 @@ module FreeAgent
       return MCP.run(argv.drop(1)) if argv.first == "mcp"
       parser.parse!(argv)
       return 0 if @help
+      raise ArgumentError, "Use --control-stdio with --json and -p - or --resume-turn" if @control && !(@json && (@prompt == "-" || @continuing))
       raise ArgumentError, "--prompt-json requires -p -" if @prompt_json && @prompt != "-"
       ENV["PATH"] = ([File.dirname(@bin)] + ENV.fetch("PATH", "").split(File::PATH_SEPARATOR)).uniq.join(File::PATH_SEPARATOR)
       config = Settings.read
@@ -130,7 +133,8 @@ module FreeAgent
       announce_session
       if @prompt || @continuing
         interactive = ENV.delete("FREE_AGENT_RESTART_INTERACTIVE") == "1"
-        run_turn(@prompt == "-" ? $stdin.read : @prompt, interactive)
+        prompt = @prompt == "-" ? (@control ? JSON.parse($stdin.readline) : $stdin.read) : @prompt
+        run_turn(prompt, interactive)
         return 0 unless interactive
       end
       interactive_loop
@@ -186,11 +190,17 @@ module FreeAgent
       started = Process.clock_gettime(Process::CLOCK_MONOTONIC)
       inbox = Inbox.new if $stdin.tty? && @prompt != "-"
       inbox.ws_disabled = !interactive || @ws_disabled if inbox
-      agent = Agent.new(@s, inbox: inbox) { |t, d| event(t, d) }
+      checkpoint = if @control
+        lambda do |finishing|
+          event("input_checkpoint", closing: finishing)
+          JSON.parse($stdin.readline).fetch("updates")
+        end
+      end
+      agent = Agent.new(@s, inbox: inbox, checkpoint: checkpoint, answer_call: @answer_call) { |t, d| event(t, d) }
       status = reply = nil
       loop do
         status, reply = inbox ? interactive_turn(agent, prompt, inbox) : agent.run(prompt, images: images, documents: documents)
-        break if status == :restart || !inbox || inbox.entries.empty?
+        break if status == :awaiting_user || status == :restart || !inbox || inbox.entries.empty?
         # A line may arrive just as the worker finishes saving its final reply.
         prompt = nil
       end
@@ -198,8 +208,13 @@ module FreeAgent
         queued = inbox&.take
         @s.lock { @s.state["queued_messages"] = queued; @s.save } if queued && !queued.empty?
         args = [RbConfig.ruby, "-x", @bin, "--resume", File.basename(@s.path), "--resume-turn"]
+        args << "--control-stdio" if @control
         args << "--json" if @json
         exec({"FREE_AGENT_RESTART_INTERACTIVE" => interactive ? "1" : "0"}, *args)
+      end
+      if status == :awaiting_user
+        @json ? event("awaiting_user", reply) : puts([reply["question"], *reply["choices"]].join("\n"))
+        return
       end
       @json ? event("result", text: reply) : puts(@streamed ? "" : reply)
     ensure
@@ -210,6 +225,8 @@ module FreeAgent
           "interrupted"
         elsif $!
           "error"
+        elsif status == :awaiting_user
+          "awaiting_user"
         elsif interactive
           "replied"
         else

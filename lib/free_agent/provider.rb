@@ -31,7 +31,9 @@ module FreeAgent
 
     def complete(items, instructions, tools: true, &listener)
       protocol = cfg.fetch("provider")
-      schemas = []
+      schemas = [{name: "ask_user", description: "Pause for the user when missing information materially changes the task. Ask one specific question; optionally suggest short answers. Call this tool alone.",
+        parameters: {type: "object", properties: {question: {type: "string"}, choices: {type: "array", maxItems: 6, items: {type: "string"}}},
+          required: ["question"], additionalProperties: false}}]
       schemas << Bash::SCHEMA if cfg.fetch("bash_enabled", true)
       catalog = cfg.fetch("model_catalog", {})
       if catalog.any?

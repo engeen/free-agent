@@ -9,7 +9,9 @@ module FreeAgent
   class Agent
     PRICES = Usage::PRICES
     attr_reader :session
-    def initialize(session, inbox: nil, &events)
+    def initialize(session, inbox: nil, checkpoint: nil, answer_call: nil, &events)
+      @checkpoint = checkpoint
+      @answer_call = answer_call
       @inbox = inbox
       @session = session
       @audit = Audit.for(session)
@@ -137,6 +139,28 @@ module FreeAgent
       "File produced: #{name} (session artifacts/#{stored}); the host can attach it to the reply."
     end
 
+    def question_for(call)
+      args = JSON.parse(call.fetch("arguments"))
+      return unless args.is_a?(Hash)
+      question = args["question"]
+      choices = args.fetch("choices", [])
+      return unless question.is_a?(String) && !question.strip.empty? && question.size <= 4000
+      return unless choices.is_a?(Array) && choices.size <= 6 && choices.all? { |c| c.is_a?(String) && !c.strip.empty? && c.size <= 200 }
+      {"question" => question, "choices" => choices.uniq, "call_id" => call.fetch("call_id")}
+    rescue JSON::ParserError
+      nil
+    end
+
+    def receive_updates(state, finishing, calls: [])
+      updates = @checkpoint.call(finishing)
+      return false if updates.empty?
+      calls.each { |call| state["items"] << tool_output(call, "Superseded by a user clarification.") }
+      updates.each { |update| state["items"] << note(update.fetch("text")) }
+      session.publish
+      @events.call("clarifications_received", {ids: updates.map { |u| u.fetch("id") }})
+      true
+    end
+
     def run(prompt = nil, images: [], documents: [])
       session.lock do
         state = session.state
@@ -149,6 +173,16 @@ module FreeAgent
         provider = Provider.new(cfg, inbox: @inbox, audit: @audit)
         session.adopt_edit
         remove_project_context(state) if cfg["context_mode"] == "programmatic"
+        waiting = state["pending_question"]
+        if @answer_call && waiting&.fetch("call_id") != @answer_call
+          raise ArgumentError, "Question is no longer pending"
+        end
+        if waiting
+          return [:awaiting_user, waiting] unless prompt && (!@checkpoint || @answer_call)
+          state["items"] << {"type" => "function_call_output", "call_id" => waiting.fetch("call_id"), "output" => prompt}
+          state.delete("pending_question")
+          prompt = nil if images.empty? && documents.empty?
+        end
         recover(state)
         snapshots = Snapshots.new(session)
         if prompt
@@ -165,6 +199,7 @@ module FreeAgent
         end
         state["status"] = "running"
         session.publish
+        @events.call("question_answered", {call_id: waiting["call_id"]}) if waiting
         start = state["turn"]
         empty = 0
         context = Context.new(session)
@@ -178,6 +213,7 @@ module FreeAgent
             meter(state, summary_usage)
             session.save
           end
+          receive_updates(state, false) if @checkpoint
           queued = Array(state.delete("queued_messages")) + Array(@inbox&.take)
           queued.each do |text|
             state["items"] << note(text)
@@ -220,7 +256,22 @@ module FreeAgent
           first = state["items"].length
           state["items"].concat(output)
           session.save
+          question_call = calls.find { |call| call["name"] == "ask_user" }
+          pending = question_call && question_for(question_call)
+          finishing = calls.empty? && !incomplete && !text.empty? && !File.exist?(session.file("restart"))
+          if @checkpoint && receive_updates(state, !!pending || finishing, calls: calls)
+            next
+          end
+          if pending
+            (calls - [question_call]).each { |call| state["items"] << tool_output(call, "Deferred until the user replies; request again if needed.") }
+            state["pending_question"] = pending
+            state["status"] = "awaiting_user"
+            session.publish
+            emit("meter", text: status)
+            return [:awaiting_user, pending]
+          end
           calls.each_with_index do |call, i|
+            break if i.positive? && @checkpoint && receive_updates(state, false, calls: calls.drop(i))
             begin
               args = JSON.parse(call.fetch("arguments"))
               raise ArgumentError, "Expected a JSON object" unless args.is_a?(Hash)
@@ -232,6 +283,7 @@ module FreeAgent
               emit("tool_start", name: call["name"], description: description)
               result = case call["name"]
               when "bash" then cfg.fetch("bash_enabled", true) ? Bash.new(session).run(args, i + 1) : "Bash disabled"
+              when "ask_user" then "Supply a nonempty question and up to six short text choices."
               when "ask_model" then consult_model(cfg, args, state)
               else "Unknown tool #{call['name']}"
               end
