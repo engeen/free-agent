@@ -56,6 +56,7 @@ module FreeAgent
       File.open(file("lock"), File::RDWR | File::CREAT, 0o600) do |f|
         raise IOError, "Session busy" unless f.flock(File::LOCK_EX | File::LOCK_NB)
         reload
+        finish_publish if @state["publishing"]
         yield
       end
     end
@@ -76,10 +77,17 @@ module FreeAgent
     end
 
     def publish
+      @state["publishing"] = true
+      save
+      finish_publish
+    end
+
+    def finish_publish
       data = JSON.pretty_generate(items: @state.fetch("items"))
       @state["transcript_sha"] = Digest::SHA256.hexdigest(data)
-      save
       atomic("transcript.json", data)
+      @state.delete("publishing")
+      save
     end
 
     def adopt_edit(tail = [])
