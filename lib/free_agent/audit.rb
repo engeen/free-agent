@@ -1,4 +1,5 @@
 require "time"
+require "base64"
 require "securerandom"
 require_relative "usage"
 
@@ -12,6 +13,9 @@ module FreeAgent
 
     def initialize(path)
       @path = path
+      login, key = ENV.values_at("FREE_BOT_PROVIDER_LOGIN", "FREE_BOT_PROVIDER_KEY")
+      @secrets = [key, login].compact.reject(&:empty?)
+      @secrets.unshift(Base64.strict_encode64("#{login}:#{key}")) if login && key
     end
 
     def action(type, data)
@@ -51,14 +55,13 @@ module FreeAgent
     def clean(value)
       case value
       when Hash
-        return "[REDACTED]" if %w[reasoning thinking redacted_thinking].include?(value["type"])
+        return "[REDACTED]" if value["type"].to_s.match?(/reasoning|thinking/)
         value.reject { |k, _| k.to_s.match?(/reasoning|thinking|encrypted_content|authorization|api[_-]?key|password|access_token|refresh_token/i) }
              .transform_values { |v| clean(v) }
       when Array then value.map { |v| clean(v) }
       when String
-        %w[FREE_BOT_PROVIDER_KEY FREE_BOT_PROVIDER_LOGIN].reduce(value) do |text, key|
-          secret = ENV[key]
-          secret.to_s.empty? ? text : text.gsub(secret) { "[REDACTED]" }
+        @secrets.reduce(value) do |text, key|
+          text.gsub(key) { "[REDACTED]" }
         end
       else value
       end
