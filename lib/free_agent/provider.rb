@@ -1,0 +1,172 @@
+require "json"
+require "net/http"
+require "uri"
+require_relative "bash"
+
+module FreeAgent
+  class APIError < StandardError
+    attr_reader :status
+    def initialize(status, message)
+      @status = status
+      super("HTTP #{status}: #{message}")
+    end
+  end
+
+  # Keep Responses-style items on disk so a session can move between API formats.
+  class Provider
+    attr_reader :cfg
+
+    def initialize(cfg)
+      @cfg = cfg
+    end
+
+    def complete(items, instructions)
+      protocol = cfg.fetch("provider")
+      schema = Bash::SCHEMA
+      case protocol
+      when "openai-responses"
+        suffix = "/responses"
+        body = {model: cfg.fetch("model"), input: items, instructions: instructions,
+                tools: [schema.merge(type: "function")], store: false}
+        body[:reasoning] = {effort: cfg["reasoning_effort"]} if cfg["reasoning_effort"]
+      when "openai-chat"
+        suffix = "/chat/completions"
+        body = {model: cfg.fetch("model"), messages: [{"role" => "system", "content" => instructions}] + chat(items),
+                tools: [{type: "function", function: schema}]}
+        body.merge!(cfg.fetch("request_extra", {}).transform_keys(&:to_sym))
+      when "anthropic"
+        suffix = "/messages"
+        messages = anthropic(items)
+        body = {model: cfg.fetch("model"), system: instructions, messages: messages,
+                tools: [{name: "bash", description: schema[:description], input_schema: schema[:parameters]}],
+                max_tokens: cfg.fetch("max_output_tokens", 8192)}
+      else
+        raise ArgumentError, "Unknown provider #{protocol}"
+      end
+      raw = request(suffix, body)
+      decode(protocol, raw)
+    end
+
+    def request(suffix, body = nil)
+      anthropic = cfg["provider"] == "anthropic"
+      official = anthropic ? "https://api.anthropic.com/v1" : "https://api.openai.com/v1"
+      base = cfg.fetch("api_base", official).delete_suffix("/")
+      uri = URI(base + suffix)
+      raise ArgumentError, "Expected an HTTP endpoint" unless uri.is_a?(URI::HTTP)
+      headers = {"Content-Type" => "application/json"}
+      headers["anthropic-version"] = "2023-06-01" if anthropic
+      if cfg["auth"] != "none"
+        variable = cfg["api_key_env"]
+        variable ||= anthropic ? "ANTHROPIC_API_KEY" : "OPENAI_API_KEY" if base == official
+        if variable
+          key = ENV.fetch(variable) { raise ArgumentError, "Set #{variable} for #{uri.host}" }
+          raise ArgumentError, "Use HTTPS to send credentials" unless uri.is_a?(URI::HTTPS) || %w[localhost 127.0.0.1 ::1].include?(uri.hostname)
+          headers[anthropic ? "x-api-key" : "Authorization"] = anthropic ? key : "Bearer #{key}"
+        end
+      end
+      attempt = 0
+      begin
+        http = Net::HTTP.new(uri.host, uri.port)
+        http.use_ssl = uri.is_a?(URI::HTTPS)
+        http.open_timeout = 15
+        http.read_timeout = cfg.fetch("stream_idle_timeout_ms", 300_000) / 1000.0
+        res = body ? http.post(uri.request_uri, JSON.generate(body), headers) : http.get(uri.request_uri, headers)
+        raise APIError.new(res.code.to_i, res.body.to_s[0, 1000]) unless res.is_a?(Net::HTTPSuccess)
+        JSON.parse(res.body)
+      rescue IOError, SystemCallError, SocketError, Timeout::Error, APIError => e
+        raise if e.is_a?(APIError) && !([408, 429].include?(e.status) || e.status >= 500)
+        raise if attempt >= cfg.fetch("request_max_retries", 4)
+        sleep [0.25 * 2**attempt, 5].min
+        attempt += 1
+        retry
+      end
+    end
+
+    def decode(protocol, raw)
+      usage = raw.fetch("usage", {})
+      case protocol
+      when "openai-responses"
+        raise IOError, "Provider failed: #{raw['error']}" if raw["error"] || raw["status"] == "failed"
+        output = raw.fetch("output").reject { |i| i["type"] == "reasoning" && !i["encrypted_content"] }
+        incomplete = raw["status"] == "incomplete"
+      when "openai-chat"
+        choice = raw.fetch("choices").fetch(0)
+        msg = choice.fetch("message")
+        raise IOError, "Model declined: #{msg['refusal']}" if msg["refusal"]
+        output = []
+        output << message(msg["content"]) unless msg["content"].to_s.empty?
+        Array(msg["tool_calls"]).each do |call|
+          output << call.fetch("function").merge("type" => "function_call", "call_id" => call.fetch("id"))
+        end
+        incomplete = choice["finish_reason"] == "length"
+      when "anthropic"
+        output = raw.fetch("content").filter_map do |b|
+          case b["type"]
+          when "text" then message(b.fetch("text"))
+          when "tool_use" then {"type" => "function_call", "call_id" => b.fetch("id"), "name" => b.fetch("name"),
+                                "arguments" => JSON.generate(b.fetch("input"))}
+          end
+        end
+        incomplete = raw["stop_reason"] == "max_tokens"
+      end
+      [output, usage, incomplete]
+    end
+
+    def message(text)
+      {"type" => "message", "role" => "assistant", "content" => [{"type" => "output_text", "text" => text}]}
+    end
+
+    def chat(items)
+      messages = []
+      items.each do |item|
+        case item["type"]
+        when "function_call"
+          messages << {"role" => "assistant", "content" => nil} unless messages.last&.fetch("role") == "assistant"
+          (messages.last["tool_calls"] ||= []) << {"type" => "function", "id" => item.fetch("call_id"),
+                                                  "function" => item.slice("name", "arguments")}
+        when "function_call_output"
+          messages << {"role" => "tool", "tool_call_id" => item.fetch("call_id"), "content" => item.fetch("output")}
+        when "message", nil
+          content = item.fetch("content")
+          if content.is_a?(Array)
+            content = content.map do |part|
+              if part["type"] == "input_image"
+                {"type" => "image_url", "image_url" => {"url" => part.fetch("image_url")}}
+              else
+                {"type" => "text", "text" => part["text"] || part["refusal"] || ""}
+              end
+            end
+          end
+          messages << {"role" => item.fetch("role"), "content" => content}
+        end
+      end
+      messages
+    end
+
+    def anthropic(items)
+      messages = []
+      chat(items).each do |msg|
+        role = msg["role"] == "assistant" ? "assistant" : "user"
+        blocks = case msg["role"]
+        when "tool"
+          [{"type" => "tool_result", "tool_use_id" => msg["tool_call_id"], "content" => msg["content"]}]
+        else
+          parts = msg["content"]
+          parts = parts.to_s.empty? ? [] : [{"type" => "text", "text" => parts}] unless parts.is_a?(Array)
+          parts.map do |p|
+            next p unless p["type"] == "image_url"
+            url = p.dig("image_url", "url")
+            match = %r{\Adata:([^;]+);base64,(.+)\z}m.match(url)
+            source = match ? {type: "base64", media_type: match[1], data: match[2]} : {type: "url", url: url}
+            {type: "image", source: source}
+          end + Array(msg["tool_calls"]).map do |c|
+            {type: "tool_use", id: c["id"], name: c.dig("function", "name"), input: JSON.parse(c.dig("function", "arguments"))}
+          end
+        end
+        messages << {role: role, content: []} unless messages.last&.fetch(:role) == role
+        messages.last[:content].concat(blocks)
+      end
+      messages
+    end
+  end
+end
