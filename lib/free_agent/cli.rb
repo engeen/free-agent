@@ -92,19 +92,24 @@ module FreeAgent
     def event(type, data)
       if @json
         puts JSON.generate(data.merge(type: type))
+      elsif type == "delta" && @interactive_output
+        @streamed = true
+        print data[:text]
       elsif %w[session tool_start].include?(type)
         warn(data[:description] || data[:id] || data[:name])
       end
     end
 
     def run_turn(prompt, interactive)
+      @interactive_output = interactive
+      @streamed = false
       status, reply = Agent.new(@s) { |t, d| event(t, d) }.run(prompt)
       if status == :restart
         args = [@bin, "--resume", File.basename(@s.path), "--resume-turn"]
         args << "--json" if @json
         exec({"FREE_AGENT_RESTART_INTERACTIVE" => interactive ? "1" : "0"}, *args)
       end
-      @json ? event("result", text: reply) : puts(reply)
+      @json ? event("result", text: reply) : puts(@streamed ? "" : reply)
     end
 
     def interactive_loop

@@ -2,6 +2,7 @@ require "json"
 require "net/http"
 require "uri"
 require_relative "bash"
+require_relative "stream"
 
 module FreeAgent
   class APIError < StandardError
@@ -20,7 +21,7 @@ module FreeAgent
       @cfg = cfg
     end
 
-    def complete(items, instructions)
+    def complete(items, instructions, tools: true, &listener)
       protocol = cfg.fetch("provider")
       schema = Bash::SCHEMA
       case protocol
@@ -43,11 +44,14 @@ module FreeAgent
       else
         raise ArgumentError, "Unknown provider #{protocol}"
       end
-      raw = request(suffix, body)
+      body.delete(:tools) unless tools
+      body[:stream] = true
+      body[:stream_options] = {include_usage: true} if protocol == "openai-chat"
+      raw = request(suffix, body, &listener)
       decode(protocol, raw)
     end
 
-    def request(suffix, body = nil)
+    def request(suffix, body = nil, &listener)
       anthropic = cfg["provider"] == "anthropic"
       official = anthropic ? "https://api.anthropic.com/v1" : "https://api.openai.com/v1"
       base = cfg.fetch("api_base", official).delete_suffix("/")
@@ -70,9 +74,17 @@ module FreeAgent
         http.use_ssl = uri.is_a?(URI::HTTPS)
         http.open_timeout = 15
         http.read_timeout = cfg.fetch("stream_idle_timeout_ms", 300_000) / 1000.0
-        res = body ? http.post(uri.request_uri, JSON.generate(body), headers) : http.get(uri.request_uri, headers)
-        raise APIError.new(res.code.to_i, res.body.to_s[0, 1000]) unless res.is_a?(Net::HTTPSuccess)
-        JSON.parse(res.body)
+        req = (body ? Net::HTTP::Post : Net::HTTP::Get).new(uri.request_uri, headers)
+        req.body = JSON.generate(body) if body
+        http.request(req) do |res|
+          raise APIError.new(res.code.to_i, res.body.to_s[0, 1000]) unless res.is_a?(Net::HTTPSuccess)
+          if res["content-type"].to_s.include?("text/event-stream")
+            stream = Stream.new(cfg.fetch("provider"), &listener)
+            res.read_body { |chunk| stream.feed(chunk) }
+            return stream.finish
+          end
+          return JSON.parse(res.body)
+        end
       rescue IOError, SystemCallError, SocketError, Timeout::Error, APIError => e
         raise if e.is_a?(APIError) && !([408, 429].include?(e.status) || e.status >= 500)
         raise if attempt >= cfg.fetch("request_max_retries", 4)

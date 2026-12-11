@@ -79,7 +79,7 @@ module FreeAgent
           end
           raise IOError, "Cost limit reached" if cfg["max_cost_usd"] && state["cost"] >= cfg["max_cost_usd"]
           begin
-            output, usage, incomplete = provider.complete(state.fetch("items"), instructions)
+            output, usage, incomplete = provider.complete(state.fetch("items"), instructions) { |t| @events.call("delta", {text: t}) }
           rescue APIError => e
             raise unless [400, 422].include?(e.status) && state["before_edit"]
             state["items"] = state.delete("before_edit")
