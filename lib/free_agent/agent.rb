@@ -1,6 +1,7 @@
 require_relative "session"
 require_relative "provider"
 require_relative "context"
+require_relative "snapshots"
 
 module FreeAgent
   class Agent
@@ -73,7 +74,10 @@ module FreeAgent
         provider = Provider.new(cfg)
         session.adopt_edit
         recover(state)
+        snapshots = Snapshots.new(session)
         if prompt
+          snapshots.finish
+          snapshots.start
           state["items"] << note(Project.new(cfg.fetch("workdir")).context) if state["items"].empty?
           state["items"] << note(prompt)
           emit("user", text: prompt)
@@ -148,7 +152,10 @@ module FreeAgent
             emit("restart")
             return [:restart, nil]
           end
-          return [:done, text] if done
+          if done
+            snapshots.finish
+            return [:done, text]
+          end
         end
       end
     end

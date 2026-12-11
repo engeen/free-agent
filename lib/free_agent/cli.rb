@@ -154,6 +154,11 @@ module FreeAgent
         next if line.empty?
         case line
         when "/quit", "/exit" then break
+        when "/undo", "/diff"
+          @s.lock do
+            snapshots = Snapshots.new(@s)
+            line == "/diff" ? snapshots.diff : puts("Restored #{snapshots.undo} paths")
+          end
         when "/skills" then @project.skills.each { |k, (desc, _, _)| puts "#{k}  #{desc}" }
         when "/status", "/usage" then @s.reload; puts JSON.pretty_generate(@s.state.slice("turn", "input", "cached", "output", "cost", "context_tokens"))
         when "/context"
