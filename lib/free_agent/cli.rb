@@ -20,6 +20,7 @@ module FreeAgent
         o.on("-c", "--continue", "Continue the latest session here") { @recent = true }
         o.on("--fork", "--fork-session", "Continue in a copy of the selected session") { @fork = true }
         o.on("--resume ID") { |v| @id = v }
+        o.on("--prompt-json", "Read text and image data URLs from JSON on stdin with -p -") { @prompt_json = true }
         o.on("--json", "Print JSON events") { @json = true }
         o.on("--docker-image IMAGE", "Run Bash in a persistent Docker sandbox") { |v| @overrides["docker_image"] = v }
         o.on("--model ID") { |v| @overrides["model"] = v }
@@ -37,6 +38,7 @@ module FreeAgent
       return MCP.run(argv.drop(1)) if argv.first == "mcp"
       parser.parse!(argv)
       return 0 if @help
+      raise ArgumentError, "--prompt-json requires -p -" if @prompt_json && @prompt != "-"
       ENV["PATH"] = ([File.dirname(@bin)] + ENV.fetch("PATH", "").split(File::PATH_SEPARATOR)).uniq.join(File::PATH_SEPARATOR)
       config = Settings.read
       config.delete("hooks")
@@ -161,6 +163,17 @@ module FreeAgent
     def run_turn(prompt, interactive)
       @interactive_output = interactive
       @streamed = false
+      images = []
+      if @prompt_json
+        payload = JSON.parse(prompt)
+        raise ArgumentError, "Expected a JSON object" unless payload.is_a?(Hash)
+        prompt = payload.fetch("text")
+        images = payload.fetch("images")
+        unless prompt.is_a?(String) && images.is_a?(Array) && images.size.between?(1, 5) &&
+            images.all? { |url| url.is_a?(String) && url.match?(%r{\Adata:image/(?:jpeg|png|webp|gif);base64,[A-Za-z0-9+/]+=*\z}) }
+          raise ArgumentError, "Expected text and up to five image data URLs"
+        end
+      end
       prompt = @project.expand(prompt) if prompt
       started = Process.clock_gettime(Process::CLOCK_MONOTONIC)
       inbox = Inbox.new if $stdin.tty? && @prompt != "-"
@@ -168,7 +181,7 @@ module FreeAgent
       agent = Agent.new(@s, inbox: inbox) { |t, d| event(t, d) }
       status = reply = nil
       loop do
-        status, reply = inbox ? interactive_turn(agent, prompt, inbox) : agent.run(prompt)
+        status, reply = inbox ? interactive_turn(agent, prompt, inbox) : agent.run(prompt, images: images)
         break if status == :restart || !inbox || inbox.entries.empty?
         # A line may arrive just as the worker finishes saving its final reply.
         prompt = nil

@@ -75,7 +75,7 @@ module FreeAgent
       "The selected model could not complete this request"
     end
 
-    def run(prompt = nil)
+    def run(prompt = nil, images: [])
       session.lock do
         state = session.state
         cfg = state.fetch("config")
@@ -92,7 +92,10 @@ module FreeAgent
           snapshots.finish
           snapshots.start
           state["items"] << note(Project.new(cfg.fetch("workdir")).context) if state["items"].empty?
-          state["items"] << note(prompt)
+          message = note(prompt)
+          message["content"].clear if prompt.empty? && images.any?
+          images.each { |url| message["content"] << {"type" => "input_image", "image_url" => url} }
+          state["items"] << message
           emit("user", text: prompt)
         end
         state["status"] = "running"
