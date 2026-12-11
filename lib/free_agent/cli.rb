@@ -44,7 +44,7 @@ module FreeAgent
       end
       config = config.merge(@overrides)
       config["provider"] ||= "openai-responses"
-      config["model"] ||= config["provider"] == "anthropic" ? "claude-opus-5-5" : "gpt-6.1-sol"
+      config["model"] ||= Services::CLOUD.dig(config["provider"], 3) || (config["provider"] == "anthropic" ? "claude-opus-5-5" : "gpt-6.1-sol")
       @command = argv.shift
       case @command
       when "restart"
@@ -59,6 +59,20 @@ module FreeAgent
         return 0
       when "login", "logout"
         command = @command
+        if argv.first
+          name = argv.shift
+          config = {"provider" => (name == "openai" ? "openai-responses" : name)}
+        end
+        if config["provider"] == "copilot"
+          allow = false
+          if command == "login" && $stdin.tty?
+            warn "Allow the Copilot SDK to store GitHub credentials in a local file under #{Session.home}? [y/N]"
+            allow = $stdin.gets.to_s.strip.downcase == "y"
+          end
+          puts JSON.generate(Services.copilot(command, allow_plaintext: allow) { |m| warn m["login"].values.join(" ") if m["login"] })
+          return 0
+        end
+        config = Services.resolve(config)
         host = config.fetch("api_base", config["provider"] == "anthropic" ? "https://api.anthropic.com/v1" : "https://api.openai.com/v1")
         key_name = [config["provider"], host.delete_suffix("/")].join(" ")
         if command == "login"
@@ -76,6 +90,9 @@ module FreeAgent
         Session.list.each { |p| puts "#{File.basename(File.dirname(p))}\t#{JSON.parse(File.read(p)).dig('config', 'workdir')}" }
         return 0
       when "models"
+        if config["provider"] == "copilot"
+          Services.copilot("models").fetch("models").each { |m| puts m.fetch("slug") }; return 0
+        end
         Provider.new(config).request("/models").fetch("data").each { |m| puts m.fetch("id") }
         return 0
       when nil

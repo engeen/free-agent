@@ -24,7 +24,7 @@ module FreeAgent
     def meter(state, usage)
       cached = usage.dig("input_tokens_details", "cached_tokens") || usage.dig("prompt_tokens_details", "cached_tokens") || usage.fetch("cache_read_input_tokens", 0)
       input = usage["input_tokens"] || usage.fetch("prompt_tokens", 0)
-      input += cached + usage.fetch("cache_creation_input_tokens", 0) if state.dig("config", "provider") == "anthropic"
+      input += cached + usage.fetch("cache_creation_input_tokens", 0) if %w[anthropic azure-claude bedrock vertex-claude].include?(state.dig("config", "provider"))
       output = usage["output_tokens"] || usage.fetch("completion_tokens", 0)
       state["input"] += input
       state["cached"] += cached

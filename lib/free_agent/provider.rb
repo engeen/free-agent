@@ -4,6 +4,7 @@ require "uri"
 require_relative "bash"
 require_relative "stream"
 require_relative "settings"
+require_relative "services"
 
 module FreeAgent
   class APIError < StandardError
@@ -19,13 +20,22 @@ module FreeAgent
     attr_reader :cfg
 
     def initialize(cfg)
-      @cfg = cfg
+      @cfg = Services.resolve(cfg) if cfg["provider"]
+      @cfg ||= cfg
     end
 
     def complete(items, instructions, tools: true, &listener)
       protocol = cfg.fetch("provider")
       schema = Bash::SCHEMA
       case protocol
+      when "copilot"
+        raw = Services.copilot("call", model: cfg.fetch("model"), prompt: instructions, items: chat(items),
+                               tools: tools ? [schema] : [], effort: cfg["reasoning_effort"]) do |event|
+          listener&.call(event.dig("data", "delta")) if event["event"] == "response.output_text.delta"
+        end
+        raise IOError, "Copilot declined the request" if raw["refusal"]
+        choice = {"message" => raw.fetch("output"), "finish_reason" => raw["status"] == "incomplete" ? "length" : "stop"}
+        return decode("openai-chat", {"choices" => [choice], "usage" => raw["usage"]})
       when "openai-responses"
         suffix = "/responses"
         body = {model: cfg.fetch("model"), input: items, instructions: instructions,
@@ -45,6 +55,11 @@ module FreeAgent
       else
         raise ArgumentError, "Unknown provider #{protocol}"
       end
+      if cfg["service"] == "vertex-claude"
+        model = URI.encode_www_form_component(body.delete(:model))
+        suffix = "/publishers/anthropic/models/#{model}:streamRawPredict"
+        body[:anthropic_version] = "vertex-2023-10-16"
+      end
       body.delete(:tools) unless tools
       body[:stream] = true
       body[:stream_options] = {include_usage: true} if protocol == "openai-chat"
@@ -60,7 +75,9 @@ module FreeAgent
       raise ArgumentError, "Expected an HTTP endpoint" unless uri.is_a?(URI::HTTP)
       headers = {"Content-Type" => "application/json"}
       headers["anthropic-version"] = "2023-06-01" if anthropic
-      if cfg["auth"] != "none"
+      if %w[vertex vertex-claude].include?(cfg["service"])
+        headers["Authorization"] = "Bearer #{Services.google_token}"
+      elsif cfg["auth"] != "none"
         variable = cfg["api_key_env"]
         variable ||= anthropic ? "ANTHROPIC_API_KEY" : "OPENAI_API_KEY" if base == official
         key = ENV[variable] if variable
