@@ -3,6 +3,7 @@ require "shellwords"
 require_relative "agent"
 require_relative "settings"
 require "io/console"
+require_relative "mcp"
 
 module FreeAgent
   class CLI
@@ -30,6 +31,7 @@ module FreeAgent
 
     def run(argv)
       $stdout.sync = true
+      return MCP.run(argv.drop(1)) if argv.first == "mcp"
       parser.parse!(argv)
       return 0 if @help
       ENV["PATH"] = ([File.dirname(@bin)] + ENV.fetch("PATH", "").split(File::PATH_SEPARATOR)).uniq.join(File::PATH_SEPARATOR)
