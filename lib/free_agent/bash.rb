@@ -57,7 +57,8 @@ module FreeAgent
         if limit.positive? && f.size > limit
           first = f.read(limit / 2)
           f.seek(-(limit - limit / 2), IO::SEEK_END)
-          output = "#{first}\n…[full output: #{path}]…\n#{f.read}"
+          marker = "\n…[full output: #{path}]…\n".b
+          output = first << marker << f.read
         else
           output = f.read
         end

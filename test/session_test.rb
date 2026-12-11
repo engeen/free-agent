@@ -26,6 +26,19 @@ class SessionTest < Minitest::Test
     end
   end
 
+  def test_truncated_shell_output_is_valid_utf8_and_log_keeps_original_bytes
+    @s.state["config"]["tool_output_max_chars"] = 10
+    bytes = "Новости".b + "\xff".b + "🌍мир".b
+    File.binwrite(File.join(@dir, "feed"), bytes)
+    result = FreeAgent::Bash.new(@s).run({"command" => "cat feed"}, 1)
+    log = @s.file("outputs/t0_c1.log")
+    assert_equal bytes, File.binread(log)
+    assert_equal Encoding::UTF_8, result.encoding
+    assert result.valid_encoding?
+    assert_includes result, "Но�\n…[full output: #{log}]…\n�ир"
+    assert_includes result, "[exit 0,"
+  end
+
   def test_shell
     tool = FreeAgent::Bash.new(@s)
     result = tool.run({"command" => "echo out; echo err >&2; exit 3"}, 1)
