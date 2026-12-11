@@ -38,6 +38,11 @@ module FreeAgent
     end
 
     def instructions
+      if session.state.dig("config", "docker_image")
+        return "You are a coding assistant. Commands run inside the session Docker container in /workspace. " \
+          "Session history is mounted read-only at #{session.container_path}. Use the provided tools as needed. " \
+          "Use ask_model when you need input from another configured model."
+      end
       File.read(File.join(__dir__, "prompt.md"))
           .gsub("{transcript_path}") { session.file("transcript.json") }
           .gsub("{image_part}", "an input_image part with a data URL")
@@ -75,7 +80,9 @@ module FreeAgent
         state = session.state
         cfg = state.fetch("config")
         if ENV["FREE_BOT_MANAGED_SESSION"] == "1"
-          cfg.merge!(Settings.read.slice("connection", "model_catalog", "bash_enabled"))
+          managed = Settings.read
+          cfg.merge!(managed.slice("connection", "model_catalog", "bash_enabled"))
+          cfg["docker_image"] ||= managed["docker_image"] if managed["docker_image"]
         end
         provider = Provider.new(cfg, inbox: @inbox, audit: @audit)
         session.adopt_edit

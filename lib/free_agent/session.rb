@@ -61,6 +61,16 @@ module FreeAgent
       end
     end
 
+    def sandbox_root
+      root_id = state["sandbox_root_session"] || File.basename(path)
+      raise ArgumentError, "Invalid sandbox root" unless /\A[\w-]+\z/.match?(root_id)
+      File.join(self.class.home, "sessions", root_id)
+    end
+
+    def container_path
+      state["sandbox_root_session"] ? "/session/branches/#{File.basename(path)}" : "/session"
+    end
+
     def branch
       lock do
         parent = File.dirname(path)
@@ -78,9 +88,20 @@ module FreeAgent
           child.reload
           child.adopt_edit
           child.state["parent_session"] = File.basename(path)
+          if state.dig("config", "docker_image")
+            child.state["sandbox_root_session"] = File.basename(sandbox_root)
+          end
           child.state["status"] = "idle"
           child.publish
-          File.rename(copy, target)
+          if child.state["sandbox_root_session"]
+            branches = File.join(sandbox_root, "branches")
+            FileUtils.mkdir_p(branches, mode: 0o700)
+            destination = File.join(branches, File.basename(target))
+            File.rename(copy, destination)
+            File.symlink(File.join(child.state["sandbox_root_session"], "branches", File.basename(target)), target)
+          else
+            File.rename(copy, target)
+          end
         end
         self.class.open(File.basename(target))
       end

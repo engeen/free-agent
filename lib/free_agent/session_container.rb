@@ -15,6 +15,18 @@ module FreeAgent
       @name = "free-agent-#{@owner[0, 32]}"
     end
 
+    def self.command(session, seconds, *command)
+      cfg = session.state.fetch("config")
+      root = session.sandbox_root
+      box = new(root, cfg.fetch("docker_image"))
+      File.open(File.join(root, "docker.lock"), File::RDWR | File::CREAT, 0o600) do |lock|
+        lock.flock(File::LOCK_EX)
+        box.start([[root, "/session", true], [cfg.fetch("workdir"), "/workspace", false]], "/workspace")
+      end
+      ["docker", "exec", "-i", "--env", "HOME=/tmp", "--env", "FREE_AGENT_SESSION=#{session.container_path}",
+       box.name, "timeout", "--kill-after=1s", "#{seconds}s", *command]
+    end
+
     def start(mounts, workdir)
       output, status = Open3.capture2e("docker", "container", "inspect", name)
       if status.success?

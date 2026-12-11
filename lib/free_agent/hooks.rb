@@ -1,5 +1,6 @@
 require_relative "settings"
 require "timeout"
+require_relative "session_container"
 
 module FreeAgent
   module Hooks
@@ -16,13 +17,16 @@ module FreeAgent
         spec = item.is_a?(String) ? {"command" => item} : item
         next unless spec.is_a?(Hash) && spec["command"].is_a?(String) && !spec["command"].strip.empty?
         timeout = Float(spec["timeout_s"], exception: false) || 15
-        reason = execute(spec["command"], payload, cwd, timeout.clamp(1, 120))
+        seconds = timeout.clamp(1, 120)
+        argv = ["/bin/sh", "-c", spec["command"]]
+        argv = SessionContainer.command(session, seconds, *argv) if session.state.dig("config", "docker_image")
+        reason = execute(argv, payload, cwd, seconds)
         return reason if reason && event == "pre_bash"
       end
       nil
     end
 
-    def execute(command, payload, cwd, seconds)
+    def execute(argv, payload, cwd, seconds)
       # A hook may launch a background notifier which inherits its output handles.
       # Regular files let us wait for the hook itself without waiting for pipe EOF.
       Tempfile.create("hook-in") do |input|
@@ -30,7 +34,7 @@ module FreeAgent
         input.rewind
         Tempfile.create("hook-out") do |out|
           Tempfile.create("hook-err") do |err|
-            pid = Process.spawn({"FREE_AGENT_CONNECTIONS" => nil, "FREE_BOT_PROVIDER_KEY" => nil, "FREE_BOT_PROVIDER_LOGIN" => nil}, "/bin/sh", "-c", command, chdir: cwd, in: input, out: out, err: err, pgroup: true)
+            pid = Process.spawn({"FREE_AGENT_CONNECTIONS" => nil, "FREE_BOT_PROVIDER_KEY" => nil, "FREE_BOT_PROVIDER_LOGIN" => nil}, *argv, chdir: cwd, in: input, out: out, err: err, pgroup: true)
             begin
               _, status = Timeout.timeout(seconds) { Process.wait2(pid) }
             ensure

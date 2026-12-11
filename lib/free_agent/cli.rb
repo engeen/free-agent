@@ -21,6 +21,7 @@ module FreeAgent
         o.on("--fork", "--fork-session", "Continue in a copy of the selected session") { @fork = true }
         o.on("--resume ID") { |v| @id = v }
         o.on("--json", "Print JSON events") { @json = true }
+        o.on("--docker-image IMAGE", "Run Bash in a persistent Docker sandbox") { |v| @overrides["docker_image"] = v }
         o.on("--model ID") { |v| @overrides["model"] = v }
         o.on("--provider NAME") { |v| @overrides["provider"] = v }
         o.on("--api-base URL") { |v| @overrides["api_base"] = v }
@@ -97,6 +98,13 @@ module FreeAgent
       end
       raise ArgumentError, "--fork requires --resume ID or -c" if @fork && !@id
       @s = @id ? Session.open(@id) : Session.create(config.merge("workdir" => Dir.pwd))
+      if @overrides["docker_image"] && @s.state.dig("config", "docker_image") &&
+          @overrides["docker_image"] != @s.state.dig("config", "docker_image")
+        raise ArgumentError, "An existing sandbox keeps its Docker image; create a new session to change it"
+      end
+      if @fork && @overrides["docker_image"] && !@s.state.dig("config", "docker_image")
+        raise ArgumentError, "Enable Docker on the parent session before forking"
+      end
       @s = @s.branch if @fork
       @project = Project.new(@s.state.fetch("config").fetch("workdir"))
       if !@id && !@prompt && $stdin.tty? && !Settings.read.fetch("projects", {}).key?(@project.root)

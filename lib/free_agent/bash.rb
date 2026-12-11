@@ -1,6 +1,7 @@
 require "fileutils"
 require "timeout"
 require_relative "hooks"
+require_relative "session_container"
 
 module FreeAgent
   class Bash
@@ -31,10 +32,17 @@ module FreeAgent
       status = nil
       killed = false
       File.open(path, "wb", 0o600) do |out|
-        pid = Process.spawn(environment(cfg), "bash", "-lc", command, in: File::NULL, out: out, err: [:child, :out],
+        argv = ["bash", "-lc", command]
+        env = environment(cfg)
+        if cfg["docker_image"]
+          argv = SessionContainer.command(@session, seconds, *argv)
+          env = ENV.to_h.slice("HOME", "PATH", "DOCKER_HOST", "DOCKER_CONTEXT", "DOCKER_CONFIG", "TMPDIR")
+        end
+        pid = Process.spawn(env, *argv, in: File::NULL, out: out, err: [:child, :out],
                             chdir: cfg.fetch("workdir"), pgroup: true, unsetenv_others: true)
         begin
-          Timeout.timeout(seconds) { _, status = Process.wait2(pid) }
+          Timeout.timeout(seconds + (cfg["docker_image"] ? 5 : 0)) { _, status = Process.wait2(pid) }
+          killed = true if cfg["docker_image"] && [124, 137].include?(status.exitstatus)
         rescue Timeout::Error
           killed = true
         ensure
@@ -57,14 +65,15 @@ module FreeAgent
         if limit.positive? && f.size > limit
           first = f.read(limit / 2)
           f.seek(-(limit - limit / 2), IO::SEEK_END)
-          marker = "\n…[full output: #{path}]…\n".b
+          visible = cfg["docker_image"] ? File.join(@session.container_path, "outputs", File.basename(path)) : path
+          marker = "\n…[full output: #{visible}]…\n".b
           output = first << marker << f.read
         else
           output = f.read
         end
         [output.force_encoding("UTF-8").scrub.chomp, suffix].reject(&:empty?).join("\n")
       end
-    rescue ArgumentError, TypeError, KeyError, SystemCallError => e
+    rescue ArgumentError, TypeError, KeyError, SystemCallError, IOError => e
       "bash: #{e.message}"
     end
 
