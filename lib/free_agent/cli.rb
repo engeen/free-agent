@@ -165,12 +165,18 @@ module FreeAgent
       @interactive_output = interactive
       @streamed = false
       images = []
+      documents = []
       if @prompt_json
         payload = JSON.parse(prompt)
         raise ArgumentError, "Expected a JSON object" unless payload.is_a?(Hash)
         prompt = payload.fetch("text")
-        images = payload.fetch("images")
-        unless prompt.is_a?(String) && images.is_a?(Array) && images.size.between?(1, 5) &&
+        images = payload.fetch("images", [])
+        documents = payload.fetch("files", [])
+        unless documents.is_a?(Array) && documents.all? { |f| f.is_a?(Hash) && f["filename"].is_a?(String) &&
+          f["file_data"].is_a?(String) && f["file_data"].match?(%r{\Adata:(?:application/(?:pdf|json)|text/(?:plain|csv|markdown));base64,[A-Za-z0-9+/]+=*\z}) }
+          raise ArgumentError, "Expected PDF or text file data URLs"
+        end
+        unless prompt.is_a?(String) && images.is_a?(Array) && (images.size + documents.size).between?(1, 5) &&
             images.all? { |url| url.is_a?(String) && url.match?(%r{\Adata:image/(?:jpeg|png|webp|gif);base64,[A-Za-z0-9+/]+=*\z}) }
           raise ArgumentError, "Expected text and up to five image data URLs"
         end
@@ -182,7 +188,7 @@ module FreeAgent
       agent = Agent.new(@s, inbox: inbox) { |t, d| event(t, d) }
       status = reply = nil
       loop do
-        status, reply = inbox ? interactive_turn(agent, prompt, inbox) : agent.run(prompt, images: images)
+        status, reply = inbox ? interactive_turn(agent, prompt, inbox) : agent.run(prompt, images: images, documents: documents)
         break if status == :restart || !inbox || inbox.entries.empty?
         # A line may arrive just as the worker finishes saving its final reply.
         prompt = nil

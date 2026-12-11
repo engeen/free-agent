@@ -2,6 +2,7 @@ require_relative "session"
 require_relative "provider"
 require_relative "context"
 require_relative "snapshots"
+require_relative "model_files"
 
 module FreeAgent
   class Agent
@@ -11,6 +12,7 @@ module FreeAgent
       @inbox = inbox
       @session = session
       @audit = Audit.for(session)
+      @files = ModelFiles.new(session)
       @events = events || ->(*) {}
     end
 
@@ -41,7 +43,8 @@ module FreeAgent
       if session.state.dig("config", "docker_image")
         return "You are a coding assistant. Commands run inside the session Docker container in /workspace. " \
           "Session history is mounted read-only at #{session.container_path}. Use the provided tools as needed. " \
-          "Use ask_model when you need input from another configured model."
+          "Use ask_model with an image_edit profile to edit uploaded images. Use attachment:1 through attachment:5 for uploaded files. " \
+          "Generated files are attached to your reply automatically."
       end
       return "Answer the supplied request using the available tools." if session.state.dig("config", "context_mode") == "programmatic"
       File.read(File.join(__dir__, "prompt.md"))
@@ -85,15 +88,47 @@ module FreeAgent
       raise ArgumentError, "Expected a question" unless prompt.is_a?(String) && !prompt.strip.empty?
       return "Cost limit reached" if cfg["max_cost_usd"] && state["cost"] >= cfg["max_cost_usd"]
       provider = Provider.new(entry, audit: @audit)
-      output, usage, incomplete = provider.complete([note(prompt)], "Answer the supplied question.", tools: false)
+      if entry["operation"] == "image_edit"
+        parts = args.key?("files") ? @files.inputs(args["files"]) : @files.edit_sources
+        unless parts.any? && parts.all? { |part| part["type"] == "input_image" }
+          raise ArgumentError, "Image editing requires source images"
+        end
+        raw = provider.request("/images/edits", {model: entry.fetch("model"), prompt: prompt,
+          images: parts.map { |part| {image_url: part.fetch("image_url")} }, n: 1, output_format: "png"})
+        meter(state, raw["usage"], entry, primary: false) if raw["usage"]
+        encoded = raw.dig("data", 0, "b64_json")
+        raise ArgumentError, "Missing PNG from image model" unless encoded.is_a?(String)
+        bytes = Base64.strict_decode64(encoded)
+        raise ArgumentError, "Invalid PNG from image model" unless bytes.start_with?("\x89PNG\r\n\x1A\n".b)
+        return deliver_file(bytes, "edited.png", "image/png", state)
+      end
+      message = note(prompt)
+      message["content"].concat(@files.inputs(args.fetch("files", [])))
+      output, usage, incomplete = provider.complete([message], "Answer the supplied question.", tools: false)
       meter(state, usage, entry, primary: false)
       text = output.flat_map { |item| Array(item["content"]) }.filter_map { |part| part["text"] }.join
+      if args["output_filename"] && !incomplete
+        name = args.fetch("output_filename")
+        raise ArgumentError, "Expected a filename" unless name.is_a?(String)
+        mime = ModelFiles::TYPES[File.extname(name).downcase]
+        raise ArgumentError, "Choose a text output format" unless mime&.start_with?("text/") || mime == "application/json"
+        return deliver_file(text, name, mime, state)
+      end
       incomplete ? "#{text} [incomplete]" : text
-    rescue APIError, IOError, SystemCallError, Timeout::Error
+    rescue APIError => e
+      "Selected model returned HTTP #{e.status}; no result was produced"
+    rescue IOError, SystemCallError, Timeout::Error, KeyError, IndexError
       "The selected model could not complete this request"
     end
 
-    def run(prompt = nil, images: [])
+    def deliver_file(bytes, name, mime, state)
+      stored = @files.save(bytes, name)
+      state["last_edited_image"] = stored if mime == "image/png"
+      @events.call("artifact", {filename: name, content_type: mime, data: Base64.strict_encode64(bytes)})
+      "File produced: #{name} (session artifacts/#{stored}); the host can attach it to the reply."
+    end
+
+    def run(prompt = nil, images: [], documents: [])
       session.lock do
         state = session.state
         cfg = state.fetch("config")
@@ -111,9 +146,11 @@ module FreeAgent
           snapshots.finish
           snapshots.start
           state["items"] << note(Project.new(cfg.fetch("workdir")).context) if state["items"].empty? && cfg["context_mode"] != "programmatic"
+          state.delete("last_edited_image") if images.any? || documents.any?
           message = note(prompt)
-          message["content"].clear if prompt.empty? && images.any?
+          message["content"].clear if prompt.empty? && (images.any? || documents.any?)
           images.each { |url| message["content"] << {"type" => "input_image", "image_url" => url} }
+          documents.each { |file| message["content"] << file.slice("filename", "file_data").merge("type" => "input_file") }
           state["items"] << message
           emit("user", text: prompt)
         end
@@ -153,7 +190,7 @@ module FreeAgent
             state["items"] = state.delete("before_edit")
             state["items"] << note("[harness] Provider rejected the transcript edit. Previous context restored.")
             remove_project_context(state) if cfg["context_mode"] == "programmatic"
-        recover(state)
+            recover(state)
             session.publish
             next
           end

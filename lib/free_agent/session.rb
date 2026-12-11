@@ -79,7 +79,7 @@ module FreeAgent
           # Publish the whole copy at once so sessions/-c never sees a partial fork.
           copy = File.join(staging, "session")
           Dir.mkdir(copy, 0o700)
-          names = %w[state.json transcript.json journal.jsonl outputs images] + Dir.children(path).grep(/\Atranscript-.*\.json\z/)
+          names = %w[state.json transcript.json journal.jsonl outputs images artifacts] + Dir.children(path).grep(/\Atranscript-.*\.json\z/)
           names.each do |name|
             src = file(name)
             FileUtils.cp_r(src, copy) if File.exist?(src) && !File.symlink?(src)

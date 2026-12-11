@@ -36,8 +36,10 @@ module FreeAgent
       catalog = cfg.fetch("model_catalog", {})
       if catalog.any?
         schemas << {name: "ask_model", description: "Ask a configured model a self-contained question. " +
-          catalog.map { |id, entry| "#{id}: #{entry['label']} (#{entry['model']})" }.join(", "),
-          parameters: {type: "object", properties: {profile: {type: "string", enum: catalog.keys}, prompt: {type: "string"}},
+          catalog.map { |id, entry| "#{id}: #{entry['label']} (#{entry['model']}, #{entry.fetch('operation', 'chat')})" }.join(", "),
+          parameters: {type: "object", properties: {profile: {type: "string", enum: catalog.keys}, prompt: {type: "string"},
+            files: {type: "array", maxItems: 5, items: {type: "string"}, description: "attachment:1 etc. or a file in the /workspace root. Image edits default to the most recent images."},
+            output_filename: {type: "string", description: "Optional text, Markdown, CSV or JSON filename for the response"}},
             required: %w[profile prompt], additionalProperties: false}}
       end
       case protocol
@@ -199,6 +201,15 @@ module FreeAgent
             content = content.map do |part|
               if part["type"] == "input_image"
                 {"type" => "image_url", "image_url" => {"url" => part.fetch("image_url")}}
+              elsif part["type"] == "input_file"
+                url = part.fetch("file_data")
+                if url.start_with?("data:application/pdf;")
+                  {"type" => "file", "file" => part.slice("filename", "file_data")}
+                else
+                  text = Base64.strict_decode64(url.split(",", 2).fetch(1)).force_encoding("UTF-8")
+                  raise ArgumentError, "Expected a UTF-8 text file" unless text.valid_encoding?
+                  {"type" => "text", "text" => "#{part.fetch('filename')}:\n#{text}"}
+                end
               else
                 {"type" => "text", "text" => part["text"] || part["refusal"] || ""}
               end
@@ -221,6 +232,9 @@ module FreeAgent
           parts = msg["content"]
           parts = parts.to_s.empty? ? [] : [{"type" => "text", "text" => parts}] unless parts.is_a?(Array)
           parts.map do |p|
+            if p["type"] == "file"
+              next {type: "document", title: p.dig("file", "filename"), source: {type: "base64", media_type: "application/pdf", data: p.dig("file", "file_data").split(",", 2).fetch(1)}}
+            end
             next p unless p["type"] == "image_url"
             url = p.dig("image_url", "url")
             match = %r{\Adata:([^;]+);base64,(.+)\z}m.match(url)

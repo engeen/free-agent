@@ -1,4 +1,39 @@
 {
+  "gpt-image-2.6-flare": {
+    "input": 5e-06,
+    "image_input": 8e-06,
+    "output": 3e-05,
+    "cached_input": 1.25e-06,
+    "cached_image_input": 2e-06
+  },
+  "gpt-image-2.6-sunburst": {
+    "input": 5e-06,
+    "image_input": 8e-06,
+    "output": 3e-05,
+    "cached_input": 1.25e-06,
+    "cached_image_input": 2e-06
+  },
+  "gpt-image-2.5-flare": {
+    "input": 5e-06,
+    "image_input": 8e-06,
+    "output": 3e-05,
+    "cached_input": 1.25e-06,
+    "cached_image_input": 2e-06
+  },
+  "gpt-image-2.5-sunburst": {
+    "input": 5e-06,
+    "image_input": 8e-06,
+    "output": 3e-05,
+    "cached_input": 1.25e-06,
+    "cached_image_input": 2e-06
+  },
+  "gpt-image-2": {
+    "input": 5e-06,
+    "image_input": 8e-06,
+    "output": 3e-05,
+    "cached_input": 1.25e-06,
+    "cached_image_input": 2e-06
+  },
   "gpt-6.2-astra": {
     "input": 8e-06,
     "cached_input": 4.0000000000000003e-07,
