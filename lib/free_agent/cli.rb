@@ -22,6 +22,7 @@ module FreeAgent
         o.on("--resume ID") { |v| @id = v }
         o.on("--prompt-json", "Read text and image data URLs from JSON on stdin with -p -") { @prompt_json = true }
         o.on("--json", "Print JSON events") { @json = true }
+        o.on("--context-mode MODE", %w[project programmatic], "Initial context: project or programmatic") { |v| @overrides["context_mode"] = v }
         o.on("--docker-image IMAGE", "Run Bash in a persistent Docker sandbox") { |v| @overrides["docker_image"] = v }
         o.on("--model ID") { |v| @overrides["model"] = v }
         o.on("--provider NAME") { |v| @overrides["provider"] = v }
@@ -174,7 +175,7 @@ module FreeAgent
           raise ArgumentError, "Expected text and up to five image data URLs"
         end
       end
-      prompt = @project.expand(prompt) if prompt
+      prompt = @project.expand(prompt) if prompt && @s.state.dig("config", "context_mode") != "programmatic"
       started = Process.clock_gettime(Process::CLOCK_MONOTONIC)
       inbox = Inbox.new if $stdin.tty? && @prompt != "-"
       inbox.ws_disabled = !interactive || @ws_disabled if inbox

@@ -43,10 +43,28 @@ module FreeAgent
           "Session history is mounted read-only at #{session.container_path}. Use the provided tools as needed. " \
           "Use ask_model when you need input from another configured model."
       end
+      return "Answer the supplied request using the available tools." if session.state.dig("config", "context_mode") == "programmatic"
       File.read(File.join(__dir__, "prompt.md"))
           .gsub("{transcript_path}") { session.file("transcript.json") }
           .gsub("{image_part}", "an input_image part with a data URL")
           .concat("\nTo reload the runtime, run free-agent restart through bash. The current session will continue.")
+    end
+
+    def remove_project_context(state)
+      [state["items"], state["before_edit"]].compact.each do |items|
+        first = items.first
+        next unless first && first["role"] == "user" && first["content"].is_a?(Array)
+        text = first.dig("content", 0, "text").to_s
+        prefix = "Working directory: #{state.dig('config', 'workdir')}\nRepository: "
+        next unless text.start_with?(prefix)
+        items.shift
+        # Some older Bash outputs echoed the transcript, including the injected block.
+        [text, JSON.generate(text)[1...-1]].each do |copy|
+          items.each do |item|
+            item["output"] = item["output"].gsub(copy, "[project context omitted]") if item["type"] == "function_call_output" && item["output"].is_a?(String)
+          end
+        end
+      end
     end
 
     def recover(state)
@@ -86,12 +104,13 @@ module FreeAgent
         end
         provider = Provider.new(cfg, inbox: @inbox, audit: @audit)
         session.adopt_edit
+        remove_project_context(state) if cfg["context_mode"] == "programmatic"
         recover(state)
         snapshots = Snapshots.new(session)
         if prompt
           snapshots.finish
           snapshots.start
-          state["items"] << note(Project.new(cfg.fetch("workdir")).context) if state["items"].empty?
+          state["items"] << note(Project.new(cfg.fetch("workdir")).context) if state["items"].empty? && cfg["context_mode"] != "programmatic"
           message = note(prompt)
           message["content"].clear if prompt.empty? && images.any?
           images.each { |url| message["content"] << {"type" => "input_image", "image_url" => url} }
@@ -133,7 +152,8 @@ module FreeAgent
             raise unless [400, 422].include?(e.status) && state["before_edit"]
             state["items"] = state.delete("before_edit")
             state["items"] << note("[harness] Provider rejected the transcript edit. Previous context restored.")
-            recover(state)
+            remove_project_context(state) if cfg["context_mode"] == "programmatic"
+        recover(state)
             session.publish
             next
           end
