@@ -1,65 +1,67 @@
 # free-agent
 
-**free-agent** — агент на Ruby для терминала и встраивания в приложения. Вы даёте ему задачу, а он может выполнить Bash-команду, прочитать файл, обратиться к другой модели или задать вам вопрос. История сохраняется между запусками. Для работы с локальным проектом агент может запускать команды прямо в рабочем каталоге, а для чата или сервиса — в постоянном Docker-контейнере сессии.
+**free-agent** is a Ruby port of the [Microsoft FreeHand](https://github.com/microsoft/FreeHand) agent core and CLI. Give it a task and it can run Bash commands, work with files, consult another model, or pause to ask you a question. Sessions persist across runs. Use it interactively in a terminal, pipe input from another command, or embed the same executable in an application that exchanges JSON events with the agent.
 
-Проект вырос из Ruby-порта ядра и CLI [Microsoft FreeHand](https://github.com/microsoft/FreeHand). Один и тот же исполняемый файл обслуживает интерактивный терминал и приложения, которые обмениваются с агентом JSON-событиями.
+Bash can run directly in your project directory or in a persistent Docker sandbox. The sandbox lets an application keep a workspace across turns while the host handles model credentials and API requests.
 
-## Быстрый старт
+## Quick start
 
-Понадобятся Ruby с Bundler, Git и Bash. Команды ниже запускают CLI из репозитория. Чтобы работать с другим проектом, добавьте каталог `bin` в `PATH` и запускайте `free-agent` из каталога проекта.
+Install Ruby with Bundler, Git, and Bash. Then clone the repository and run your first prompt:
 
 ```sh
 git clone https://github.com/engeen/free-agent.git
 cd free-agent
 bundle install
 bin/free-agent login openai
-bin/free-agent -p "Кратко опиши структуру этого проекта"
+bin/free-agent -p "Give me a brief tour of this repository"
 ```
 
-`login` запрашивает API-ключ в терминале. Для официальных API также можно передать `OPENAI_API_KEY` или `ANTHROPIC_API_KEY` через окружение. При первом интерактивном запуске агент спросит, загружать ли инструкции и навыки из текущего проекта.
+`login` prompts for an API key in the terminal. For the official APIs, you can also set `OPENAI_API_KEY` or `ANTHROPIC_API_KEY`. To work in another project, add this repository’s `bin` directory to your `PATH` and run `free-agent` from that project. On the first interactive run, the CLI asks whether to load the project's instructions and skills.
 
-| Задача | Команда |
+| Task | Command |
 | --- | --- |
-| Начать диалог | `bin/free-agent` |
-| Передать текст из другой команды | `git diff \| bin/free-agent -p -` |
-| Продолжить последний диалог в текущем каталоге | `bin/free-agent -c` |
-| Найти сессию и вернуться к ней | `bin/free-agent sessions`, затем `bin/free-agent --resume ID` |
-| Попробовать другой подход с той же историей | `bin/free-agent --resume ID --fork` |
-| Посмотреть настройки подключения и параметры CLI | `bin/free-agent status`, `bin/free-agent --help` |
+| Start a conversation | `bin/free-agent` |
+| Pipe in changes for review | `git diff \| bin/free-agent -p -` |
+| Continue the latest session in this directory | `bin/free-agent -c` |
+| Find and resume a session | `bin/free-agent sessions`, then `bin/free-agent --resume ID` |
+| Try a different approach from the same conversation history | `bin/free-agent --resume ID --fork` |
+| Inspect connection settings or CLI options | `bin/free-agent status`, `bin/free-agent --help` |
 
-В режиме `-p` итоговый текст идёт в stdout, а ID сессии и подписи действий — в stderr. Пока агент работает в терминале, можно набрать уточнение и нажать Enter. Когда агент сам запрашивает выбор через `ask_user`, вопрос сохраняется в сессии.
+With `-p`, the CLI writes the final answer to stdout and the session ID and action descriptions to stderr. While a task is running in a terminal, type a clarification and press Enter to send it. If the agent calls `ask_user`, the session keeps the question so you can answer when you resume.
 
-## Инструменты
+## Tools
 
-| Инструмент | Что делает |
+| Tool | What it does |
 | --- | --- |
-| `bash` | Выполняет `bash -lc` в рабочем каталоге, возвращает вывод и код завершения. Полный вывод сохраняется в сессии. Тайм-аут и объём текста, передаваемого модели, настраиваются. |
-| `ask_user` | Приостанавливает работу, сохраняет вопрос и до шести вариантов ответа. Пользователь может ответить своими словами. |
-| `ask_model` | Передаёт выбранной модели вопрос и нужные файлы. Каталог профилей определяет, кому доступны текстовая консультация, редактирование изображений или Decisions. Расход учитывается в текущей сессии. |
-| `attach_file` | В режиме `programmatic` публикует готовый UTF-8 файл из корня рабочей папки как вложение ответа. Поддерживаются CSV, TXT, Markdown и JSON размером до 20 МиБ. |
-| Инструменты MCP | Подключают внешние функции, например поиск по библиотеке пользователя. Приложение может передать несколько серверов с разными описаниями и токенами. |
+| `bash` | Runs `bash -lc` in the working directory and returns output and exit status. The session retains the full output. You can configure both the timeout and how much output the model receives. |
+| `ask_user` | Pauses the task with a question and up to six choices. The user can also give a free-form answer. |
+| `ask_model` | Sends a question and selected files to a model in the configured catalog. Profiles support text consultation, image editing, and Decisions. Usage counts toward the current session. |
+| `attach_file` | In `programmatic` mode, attaches a UTF-8 file from the workspace root to the reply. Accepts CSV, TXT, Markdown, and JSON files up to 20 MiB each. |
+| MCP tools | Expose external functions, such as searching a user's document library. An application can supply multiple servers, each with its own description and token. |
 
 ## Docker sandbox
 
+With a local Docker engine running, pass the image to use for the session:
+
 ```sh
-bin/free-agent --docker-image debian:bookworm-slim -p "Покажи файлы рабочей папки"
+bin/free-agent --docker-image debian:bookworm-slim -p "List the files in the workspace"
 ```
 
-При первом запуске Bash или хука агент создаёт контейнер. Последующие команды и возобновлённая сессия используют тот же контейнер. Ветки, созданные через `/fork`, делят с родителем контейнер и рабочие файлы, но ведут собственную историю.
+The first Bash command or configured hook starts the container. Subsequent commands and resumed sessions reuse it. A branch created with `/fork` has its own conversation history and shares the parent’s container and working files.
 
-| Путь внутри контейнера | Содержимое | Доступ |
+| Container path | Contents | Access |
 | --- | --- | --- |
-| `/workspace` | Рабочий каталог хоста, в котором началась сессия | Чтение и запись |
-| `/session` | Каталог исходной сессии, включая историю и результаты команд | Чтение |
-| `/session/branches/<id>` | История отдельной ветки | Чтение |
+| `/workspace` | Host working directory where the session started | Read/write |
+| `/session` | Original session directory, including its history and command output | Read-only |
+| `/session/branches/<id>` | History for an individual branch | Read-only |
 
-CLI, подключения к провайдерам и HTTP-вызовы моделей работают на хосте. Команды в контейнере выполняются с UID/GID пользователя, без Linux capabilities, с ограничением числа процессов. Изменения в `/workspace` сразу видны на хосте. Docker-сеть остаётся доступна по умолчанию.
+The CLI and HTTP requests to model providers run on the host. Container commands run with the user's UID and GID, all Linux capabilities dropped, and a process limit. Writes to `/workspace` immediately affect host files. Docker networking is available by default.
 
-Для собственного образа нужны Bash, sh, sleep и GNU timeout. Имя образа можно сохранить в `config.json` как `docker_image`. Чтобы сменить образ, начните новую сессию.
+Custom images need Bash, sh, sleep, and GNU timeout. Set `docker_image` in `config.json` to choose a default image. Start a new session to switch images.
 
-## Модели и настройки
+## Models and configuration
 
-Конфигурация CLI хранится в `~/.free-agent/config.json`. Переменная `FREE_AGENT_HOME` задаёт другой каталог конфигурации и сессий. Основная модель ведёт диалог, а записи в `model_catalog` доступны ей через `ask_model`. Например, такая конфигурация позволяет основной модели OpenAI консультироваться с моделью Anthropic, если заданы ключи обоих провайдеров:
+The CLI reads `~/.free-agent/config.json`. Set `FREE_AGENT_HOME` to choose a different directory for configuration and sessions. The primary model drives the conversation and can consult profiles in `model_catalog` through `ask_model`. For example, with credentials for both providers, this configuration lets an OpenAI model ask an Anthropic model for a review:
 
 ```json
 {
@@ -67,7 +69,7 @@ CLI, подключения к провайдерам и HTTP-вызовы мо�
   "model": "gpt-6.1-sol",
   "model_catalog": {
     "reviewer": {
-      "label": "Рецензент",
+      "label": "Reviewer",
       "provider": "anthropic",
       "model": "claude-opus-5-5"
     }
@@ -75,51 +77,51 @@ CLI, подключения к провайдерам и HTTP-вызовы мо�
 }
 ```
 
-Укажите ID моделей, доступных вашим аккаунтам. CLI реализует протоколы OpenAI Responses, OpenAI Chat Completions и Anthropic Messages, а также настройки подключения к Azure, Bedrock и Vertex. Для совместимого шлюза задайте `--provider`, `--api-base` и `--api-key-env`. В приложении можно передать несколько авторизаций через `FREE_AGENT_CONNECTIONS` и выбрать подключение для каждого профиля по полю `connection`.
+Use model IDs available to your accounts. The CLI implements OpenAI Responses, OpenAI Chat Completions, and Anthropic Messages, with connection presets for Azure, Bedrock, and Vertex. For a compatible gateway, set `--provider`, `--api-base`, and `--api-key-env`. A host application can pass multiple sets of credentials through `FREE_AGENT_CONNECTIONS` and select one per profile using its `connection` field.
 
-Основную модель можно поменять через `--model ID` или команду `/model ID` в терминале. Системный промпт переопределяется ключом `system_prompt` или флагом `--system-prompt TEXT`. Пустой текст флага возвращает встроенный промпт.
+Select the primary model with `--model ID` at launch or `/model ID` in the interactive terminal. To replace the system prompt, set `system_prompt` in the configuration or pass `--system-prompt TEXT`. Passing `--system-prompt ''` restores the built-in prompt.
 
-## Вложения и результаты
+## File inputs and outputs
 
-Приложение передаёт вложения через `--prompt-json -p -`. Входной JSON содержит `text`, массив `images` с data URL и массив `files` с объектами `filename` и `file_data` (data URL с Base64). Один запрос принимает до пяти вложений суммарно. Поддерживаются PNG, JPEG, WebP, GIF, PDF, TXT, Markdown, CSV и JSON. Возможность прочитать конкретный формат зависит от модели и её API.
+To send attachments, run the CLI with `--prompt-json -p -` and write a JSON object to stdin. Supply the prompt in `text`, images as data URLs in the `images` array, and documents in the `files` array. Each document has a `filename` and a `file_data` field containing a Base64 data URL. A request accepts up to five attachments in total. Supported input types are PNG, JPEG, WebP, GIF, PDF, TXT, Markdown, CSV, and JSON. Individual model APIs determine which formats they can read.
 
-`ask_model` принимает ссылки вида `attachment:1` и имена файлов рабочей папки. Профиль с `operation: image_edit` редактирует исходное изображение и возвращает PNG. Для последовательных правок можно использовать последний результат. Профиль с `operation: decisions` выполняет выбор из вариантов, оценку по шкале или проверку условия. Для текстовой консультации можно задать `output_filename`.
+`ask_model` accepts attachment references such as `attachment:1` and filenames from the workspace. An `image_edit` profile takes source images and returns a PNG. Subsequent edits can use the last edited image. A `decisions` profile can choose between options, score against an ordered scale, or evaluate a condition. For text consultations, set `output_filename` to receive the result as a file.
 
-Чтобы вернуть пользователю файл, созданный Bash, агент вызывает `attach_file`. CLI сохраняет результат в `artifacts/` сессии и выдаёт событие `artifact` с именем, MIME-типом и содержимым в Base64. Приложение использует это событие для создания вложения.
+To deliver a file produced by Bash, the agent calls `attach_file`. The CLI saves a copy in the session's `artifacts/` directory and emits an `artifact` event with the filename, MIME type, and Base64 data. The host application uses that event to attach the file to the reply.
 
-## Встраивание и MCP
+## Embedding and MCP
 
 ```sh
-bin/free-agent --context-mode programmatic --json -p "Составь план работ"
+bin/free-agent --context-mode programmatic --json -p "Draft a work plan"
 ```
 
-В stdout поступает по одному JSON-событию на строку. Приложение сохраняет ID из `session`, показывает текст из `delta` и получает итог в `result`. Режим `programmatic` исключает автоматическую подстановку пути репозитория, ОС хоста и локальных проектных инструкций в начальный контекст.
+The CLI writes one JSON event per line to stdout. Save the ID from `session`, display streaming text from `delta`, and read the final answer from `result`. In `programmatic` mode, the CLI omits the repository path, host OS, and local project instructions from the initial context.
 
-Для двустороннего диалога используйте `--control-stdio --json -p -`. Хост отправляет начальный запрос строкой JSON и отвечает на события `input_checkpoint` объектом `{"updates":[]}` либо передаёт накопившиеся уточнения с полями `id` и `text`. При `awaiting_user` сохраните `call_id` вопроса. Ответ можно передать следующим запуском с `--resume ID --answer-call CALL_ID -p "Ответ пользователя"`.
+For two-way interaction, use `--control-stdio --json -p -`. Send the initial prompt as a JSON line. At each `input_checkpoint`, reply with `{"updates":[]}` or include queued clarifications as objects with `id` and `text` fields in the `updates` array. On `awaiting_user`, save the question's `call_id`. To deliver the user's answer on the next run, pass `--resume ID --answer-call CALL_ID -p "The user's answer"`.
 
-Для MCP с авторизацией на уровне сессии хост передаёт JSON через переменную окружения `FREE_AGENT_MCP`. Каждый сервер получает свой Bearer-токен. Поле `description` объясняет модели, для каких задач применять найденные инструменты.
+For session-scoped MCP tools, the host passes a JSON object in `FREE_AGENT_MCP`. Each server has its own Bearer token. Its `description` tells the model when to use the tools it discovers there.
 
 ```json
 {
   "Knowledge": {
     "endpoint": "https://chat.example.org/mcp",
-    "bearer_token": "<токен текущего пользователя>",
-    "description": "Ищи в личной библиотеке пользователя сведения для ответа."
+    "bearer_token": "<current-user-token>",
+    "description": "Search the user's personal library for information relevant to the request."
   }
 }
 ```
 
-Если сервер объявляет инструмент `search_documents`, модель увидит `Knowledge__search_documents`. Для разработки допускается HTTP на loopback. Для локально настроенных MCP-серверов по stdio или HTTP есть отдельные команды `bin/free-agent mcp add`, `mcp list`, `mcp tools` и `mcp call`.
+If this server advertises `search_documents`, the model sees `Knowledge__search_documents`. Use HTTPS for remote servers. HTTP on loopback is supported for development. You can also manage locally configured stdio or HTTP servers using `bin/free-agent mcp` with the `add`, `list`, `tools`, and `call` subcommands.
 
-## Сессии, контекст и диагностика
+## Sessions, context, and diagnostics
 
-- **История.** В `$FREE_AGENT_HOME/sessions/<id>/` основной сессии лежат `state.json`, `transcript.json`, журнал `journal.jsonl`, вывод Bash в `outputs/` и созданные вложения в `artifacts/`. В терминале команда `/context` открывает историю в редакторе. Для длинных диалогов предусмотрено сжатие контекста.
-- **Ветвление и восстановление.** Команда `/fork` создаёт отдельную сессию на основе текущей истории. При включённых снимках `/diff` показывает изменения рабочих файлов, а `/undo` восстанавливает их из снимка. При локальном запуске агент может выполнить `free-agent restart` через Bash, чтобы перезагрузить CLI и продолжить с тем же ID.
-- **Правила проекта.** В доверенных проектах агент загружает `AGENTS.md` или `CLAUDE.md`, поддерживает навыки из `SKILL.md` и пользовательские slash-команды. Список навыков доступен через `/skills`.
-- **Хуки.** В разделе `hooks` файла конфигурации можно задать `on_session_start`, `pre_bash`, `post_bash` и `post_turn`. Хук читает JSON из stdin. Ненулевой код выхода `pre_bash` блокирует команду.
-- **Расход.** Команда `/usage` показывает токены и накопленную стоимость по известным тарифам. Для сессии можно задать `max_cost_usd`. Таблица тарифов хранится в [pricing.json](lib/free_agent/pricing.json).
-- **Аудит API.** Если хост задаёт `FREE_AGENT_AUDIT_TURN` с UUID хода, CLI пишет `audit-<uuid>.jsonl` в каталог сессии. Запрос и ответ связываются по ID попытки. В журнал входят endpoint, данные запроса и ответа, длительность, сведения о расходе и события инструментов.
+- **History.** A root session stores `state.json`, `transcript.json`, and `journal.jsonl` in `$FREE_AGENT_HOME/sessions/<id>/`. Bash output goes in `outputs/` and generated attachments in `artifacts/`. Use `/context` to open the transcript in your editor. Context compaction is available for long conversations.
+- **Branching and recovery.** Use `/fork` to branch from the current history. With snapshots enabled, `/diff` shows workspace changes and `/undo` restores files from a snapshot. When running locally, the agent can invoke `free-agent restart` through Bash to reload the CLI and continue with the same session ID.
+- **Project instructions.** In trusted projects, the agent loads `AGENTS.md` or `CLAUDE.md` and supports skills defined in `SKILL.md` and custom slash commands. Use `/skills` to list available skills.
+- **Hooks.** Configure `on_session_start`, `pre_bash`, `post_bash`, and `post_turn` under `hooks` in the configuration file. Each hook reads JSON from stdin. A nonzero exit status from `pre_bash` blocks the command.
+- **Usage.** Run `/usage` to inspect token counts and the cumulative cost for models with known rates. Set `max_cost_usd` to configure a session budget. Rates are stored in [pricing.json](lib/free_agent/pricing.json).
+- **API audit.** Set `FREE_AGENT_AUDIT_TURN` to a UUID for the turn to write `audit-<uuid>.jsonl` in the session directory. Requests and responses share an attempt ID. Records include the endpoint, request and response data, duration, usage, and tool events.
 
-## Разработка и лицензия
+## Development and license
 
-Для запуска тестов выполните `bundle exec rake test`. Первоначальный план порта, критерии паритета и заметки о реализации сохранены в [PROJECT_STATUS.md](PROJECT_STATUS.md). Условия распространения и сведения об авторах — в [LICENSE](LICENSE).
+Run the tests with `bundle exec rake test`. The [original project notes (in Russian)](PROJECT_STATUS.md) cover the porting plan, parity criteria, and implementation history. See the [MIT license](LICENSE) for the distribution terms and copyright notices.
