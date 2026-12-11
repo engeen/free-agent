@@ -49,6 +49,7 @@ module FreeAgent
         when "response.failed" then raise IOError, "Response failed: #{e.dig('response', 'error')}"
         end
       when "openai-chat"
+        @model ||= e["model"]
         @usage.merge!(e.fetch("usage", {}) || {})
         Array(e["choices"]).each do |c|
           next if c.fetch("index", 0) != 0
@@ -65,12 +66,14 @@ module FreeAgent
           end
           next unless c["finish_reason"]
           msg = {"content" => @content, "tool_calls" => @calls.sort.map(&:last)}
-          @response = {"choices" => [{"message" => msg, "finish_reason" => c["finish_reason"]}], "usage" => @usage}
+          @response = {"model" => @model, "choices" => [{"message" => msg, "finish_reason" => c["finish_reason"]}], "usage" => @usage}
           @complete = true
         end
       when "anthropic"
         case e["type"]
-        when "message_start" then @usage.merge!(e.fetch("message").fetch("usage", {}))
+        when "message_start"
+          @model = e.dig("message", "model")
+          @usage.merge!(e.fetch("message").fetch("usage", {}))
         when "content_block_start" then @blocks[e.fetch("index")] = e.fetch("content_block")
         when "content_block_delta"
           block = @blocks.fetch(e.fetch("index"))
@@ -88,7 +91,7 @@ module FreeAgent
           @reason = e.dig("delta", "stop_reason")
           @usage.merge!(e.fetch("usage", {}))
         when "message_stop"
-          @response = {"content" => @blocks, "usage" => @usage, "stop_reason" => @reason}
+          @response = {"model" => @model, "content" => @blocks, "usage" => @usage, "stop_reason" => @reason}
           @complete = true
         end
       end

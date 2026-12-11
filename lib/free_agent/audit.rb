@@ -28,6 +28,7 @@ module FreeAgent
       begin
         response = yield outcome
         outcome[:response] = response
+        outcome[:model] = response["model"] if response["model"].is_a?(String)
         usage = response["usage"]
         outcome[:usage] = Usage.calculate(cfg.merge("model" => model), usage) if usage && !usage.empty?
         response
@@ -55,8 +56,10 @@ module FreeAgent
              .transform_values { |v| clean(v) }
       when Array then value.map { |v| clean(v) }
       when String
-        secret = ENV["FREE_BOT_PROVIDER_KEY"]
-        secret.to_s.empty? ? value : value.gsub(secret) { "[REDACTED]" }
+        %w[FREE_BOT_PROVIDER_KEY FREE_BOT_PROVIDER_LOGIN].reduce(value) do |text, key|
+          secret = ENV[key]
+          secret.to_s.empty? ? text : text.gsub(secret) { "[REDACTED]" }
+        end
       else value
       end
     end

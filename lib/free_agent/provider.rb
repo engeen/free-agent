@@ -84,6 +84,11 @@ module FreeAgent
           headers[anthropic ? "x-api-key" : "Authorization"] = anthropic ? key : "Bearer #{key}"
         end
       end
+      if ENV["FREE_BOT_PROVIDER_LOGIN"] && cfg["api_key_env"] == "FREE_BOT_PROVIDER_KEY"
+        require "base64"
+        headers.delete("x-api-key")
+        headers["Authorization"] = "Basic " + Base64.strict_encode64("#{ENV.fetch('FREE_BOT_PROVIDER_LOGIN')}:#{key}")
+      end
       if steerable && @inbox && !@inbox.ws_disabled && ResponseSocket.enabled?(cfg, uri)
         begin
           timeout = cfg.fetch("stream_idle_timeout_ms", 300_000) / 1000.0
