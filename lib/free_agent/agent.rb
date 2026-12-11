@@ -74,7 +74,7 @@ module FreeAgent
       session.lock do
         state = session.state
         cfg = state.fetch("config")
-        if ENV.key?(Connections::ENV_NAME)
+        if ENV["FREE_BOT_MANAGED_SESSION"] == "1"
           cfg.merge!(Settings.read.slice("connection", "model_catalog", "bash_enabled"))
         end
         provider = Provider.new(cfg, inbox: @inbox, audit: @audit)
