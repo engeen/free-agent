@@ -28,14 +28,6 @@ module FreeAgent
       protocol = cfg.fetch("provider")
       schema = Bash::SCHEMA
       case protocol
-      when "copilot"
-        raw = Services.copilot("call", model: cfg.fetch("model"), prompt: instructions, items: chat(items),
-                               tools: tools ? [schema] : [], effort: cfg["reasoning_effort"]) do |event|
-          listener&.call(event.dig("data", "delta")) if event["event"] == "response.output_text.delta"
-        end
-        raise IOError, "Copilot declined the request" if raw["refusal"]
-        choice = {"message" => raw.fetch("output"), "finish_reason" => raw["status"] == "incomplete" ? "length" : "stop"}
-        return decode("openai-chat", {"choices" => [choice], "usage" => raw["usage"]})
       when "openai-responses"
         suffix = "/responses"
         body = {model: cfg.fetch("model"), input: items, instructions: instructions,
