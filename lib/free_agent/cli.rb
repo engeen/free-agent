@@ -36,7 +36,7 @@ module FreeAgent
       parser.parse!(argv)
       return 0 if @help
       ENV["PATH"] = ([File.dirname(@bin)] + ENV.fetch("PATH", "").split(File::PATH_SEPARATOR)).uniq.join(File::PATH_SEPARATOR)
-      config = Settings.read
+      config = Settings.read.except("hooks")
       if @overrides["api_base"] && @overrides["api_base"] != config["api_base"]
         config.delete("api_key_env")
       end
@@ -113,7 +113,7 @@ module FreeAgent
         cfg.merge!(@overrides)
         @s.save
       end
-      event("session", id: File.basename(@s.path))
+      announce_session
       if @prompt || @continuing
         interactive = ENV.delete("FREE_AGENT_RESTART_INTERACTIVE") == "1"
         run_turn(@prompt == "-" ? $stdin.read : @prompt, interactive)
@@ -127,6 +127,11 @@ module FreeAgent
     rescue Interrupt
       warn "Interrupted"
       130
+    end
+
+    def announce_session
+      Hooks.run(@s, "on_session_start")
+      event("session", id: File.basename(@s.path))
     end
 
     def event(type, data)
@@ -144,6 +149,7 @@ module FreeAgent
       @interactive_output = interactive
       @streamed = false
       prompt = @project.expand(prompt) if prompt
+      started = Process.clock_gettime(Process::CLOCK_MONOTONIC)
       status, reply = Agent.new(@s) { |t, d| event(t, d) }.run(prompt)
       if status == :restart
         args = [@bin, "--resume", File.basename(@s.path), "--resume-turn"]
@@ -151,6 +157,19 @@ module FreeAgent
         exec({"FREE_AGENT_RESTART_INTERACTIVE" => interactive ? "1" : "0"}, *args)
       end
       @json ? event("result", text: reply) : puts(@streamed ? "" : reply)
+    ensure
+      if started && status != :restart
+        outcome = if $!.is_a?(Interrupt)
+          "interrupted"
+        elsif $!
+          "error"
+        elsif interactive
+          "replied"
+        else
+          "done"
+        end
+        Hooks.run(@s, "post_turn", status: outcome, elapsed_s: (Process.clock_gettime(Process::CLOCK_MONOTONIC) - started).round(1))
+      end
     end
 
     def interactive_loop
@@ -167,7 +186,7 @@ module FreeAgent
             warn "Send a message before forking"
           else
             @s = @s.branch
-            event("session", id: File.basename(@s.path))
+            announce_session
           end
         when "/undo", "/diff"
           @s.lock do

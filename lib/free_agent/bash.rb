@@ -1,5 +1,6 @@
 require "fileutils"
 require "timeout"
+require_relative "hooks"
 
 module FreeAgent
   class Bash
@@ -21,6 +22,8 @@ module FreeAgent
       cfg = @session.state.fetch("config")
       seconds = Integer(args.fetch("timeout_s", cfg.fetch("bash_timeout_s", 120)))
       raise ArgumentError, "timeout_s must be 1..86400" unless (1..86400).cover?(seconds)
+      reason = Hooks.run(@session, "pre_bash", command: command)
+      return "bash: blocked by hook: #{reason}" if reason
       dir = @session.file("outputs")
       FileUtils.mkdir_p(dir)
       path = File.join(dir, "t#{@session.state.fetch('turn')}_c#{index}.log")
@@ -46,6 +49,7 @@ module FreeAgent
       end
       duration = Process.clock_gettime(Process::CLOCK_MONOTONIC) - start
       code = status && (status.exitstatus || -status.termsig)
+      Hooks.run(@session, "post_bash", command: command, exit_code: code || -Signal.list.fetch("KILL"), duration_s: duration.round(3))
       @session.journal("bash", exit_code: code, timeout: killed, duration: duration, path: path)
       suffix = killed ? "[killed after #{seconds}s timeout]" : format("[exit %d, %.1fs]", code, duration)
       limit = Integer(cfg.fetch("tool_output_max_chars", 40_000))
