@@ -74,6 +74,7 @@ module FreeAgent
         session.adopt_edit
         recover(state)
         if prompt
+          state["items"] << note(Project.new(cfg.fetch("workdir")).context) if state["items"].empty?
           state["items"] << note(prompt)
           emit("user", text: prompt)
         end

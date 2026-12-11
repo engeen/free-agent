@@ -1,6 +1,8 @@
 require "optparse"
 require "shellwords"
 require_relative "agent"
+require_relative "settings"
+require "io/console"
 
 module FreeAgent
   class CLI
@@ -31,19 +33,42 @@ module FreeAgent
       parser.parse!(argv)
       return 0 if @help
       ENV["PATH"] = ([File.dirname(@bin)] + ENV.fetch("PATH", "").split(File::PATH_SEPARATOR)).uniq.join(File::PATH_SEPARATOR)
-      path = File.join(Session.home, "config.json")
-      config = File.file?(path) ? JSON.parse(File.read(path)) : {}
-      raise ArgumentError, "config.json must contain an object" unless config.is_a?(Hash)
+      config = Settings.read
       if @overrides["api_base"] && @overrides["api_base"] != config["api_base"]
         config.delete("api_key_env")
+      end
+      if @overrides["provider"] && config["provider"] != @overrides["provider"]
+        %w[model api_base api_key_env auth].each { |k| config.delete(k) }
       end
       config = config.merge(@overrides)
       config["provider"] ||= "openai-responses"
       config["model"] ||= config["provider"] == "anthropic" ? "claude-opus-5-5" : "gpt-6.1-sol"
-      case argv.shift
+      @command = argv.shift
+      case @command
       when "restart"
         dir = ENV.fetch("FREE_AGENT_SESSION") { raise ArgumentError, "restart requires an active Bash session" }
         Session.open(File.basename(dir)).atomic("restart", "")
+        return 0
+      when "skills"
+        Project.new(Dir.pwd).skills.each { |k, (desc, file, _)| puts "#{k}  #{desc}  #{file}" }
+        return 0
+      when "status"
+        puts JSON.pretty_generate(config.slice("model", "provider", "api_base", "api_key_env").merge("home" => Session.home))
+        return 0
+      when "login", "logout"
+        command = @command
+        host = config.fetch("api_base", config["provider"] == "anthropic" ? "https://api.anthropic.com/v1" : "https://api.openai.com/v1")
+        key_name = [config["provider"], host.delete_suffix("/")].join(" ")
+        if command == "login"
+          raise ArgumentError, "Use an interactive terminal for API key entry" unless $stdin.tty?
+          warn "API key for #{host}"
+          key = $stdin.noecho(&:gets).to_s.strip
+          warn ""
+          raise ArgumentError, "Empty API key" if key.empty?
+          Settings.update("auth.json") { |store| store[key_name] = key }
+        else
+          Settings.update("auth.json") { |store| store.delete(key_name) }
+        end
         return 0
       when "sessions"
         Session.list.each { |p| puts "#{File.basename(File.dirname(p))}\t#{JSON.parse(File.read(p)).dig('config', 'workdir')}" }
@@ -61,6 +86,11 @@ module FreeAgent
         @id = File.basename(File.dirname(path))
       end
       @s = @id ? Session.open(@id) : Session.create(config.merge("workdir" => Dir.pwd))
+      @project = Project.new(@s.state.fetch("config").fetch("workdir"))
+      if !@id && !@prompt && $stdin.tty? && !Settings.read.fetch("projects", {}).key?(@project.root)
+        warn "Load project instructions and skills from #{@project.root}? [y/N]"
+        @project.trust(%w[y yes].include?($stdin.gets.to_s.strip.downcase))
+      end
       @s.lock do
         cfg = @s.state.fetch("config")
         if @overrides.key?("provider") && cfg["provider"] != @overrides["provider"]
@@ -103,6 +133,7 @@ module FreeAgent
     def run_turn(prompt, interactive)
       @interactive_output = interactive
       @streamed = false
+      prompt = @project.expand(prompt) if prompt
       status, reply = Agent.new(@s) { |t, d| event(t, d) }.run(prompt)
       if status == :restart
         args = [@bin, "--resume", File.basename(@s.path), "--resume-turn"]
@@ -121,6 +152,8 @@ module FreeAgent
         next if line.empty?
         case line
         when "/quit", "/exit" then break
+        when "/skills" then @project.skills.each { |k, (desc, _, _)| puts "#{k}  #{desc}" }
+        when "/status", "/usage" then @s.reload; puts JSON.pretty_generate(@s.state.slice("turn", "input", "cached", "output", "cost", "context_tokens"))
         when "/context"
           system(*Shellwords.split(ENV["VISUAL"] || ENV["EDITOR"] || "vi"), @s.file("transcript.json"))
         when %r{\A/model (.+)\z}

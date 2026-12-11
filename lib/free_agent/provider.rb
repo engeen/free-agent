@@ -3,6 +3,7 @@ require "net/http"
 require "uri"
 require_relative "bash"
 require_relative "stream"
+require_relative "settings"
 
 module FreeAgent
   class APIError < StandardError
@@ -62,8 +63,10 @@ module FreeAgent
       if cfg["auth"] != "none"
         variable = cfg["api_key_env"]
         variable ||= anthropic ? "ANTHROPIC_API_KEY" : "OPENAI_API_KEY" if base == official
-        if variable
-          key = ENV.fetch(variable) { raise ArgumentError, "Set #{variable} for #{uri.host}" }
+        key = ENV[variable] if variable
+        key ||= Settings.read("auth.json")["#{cfg.fetch('provider')} #{base}"]
+        raise ArgumentError, "Set #{variable} or run free-agent login for #{uri.host}" if variable && !key
+        if key
           raise ArgumentError, "Use HTTPS to send credentials" unless uri.is_a?(URI::HTTPS) || %w[localhost 127.0.0.1 ::1].include?(uri.hostname)
           headers[anthropic ? "x-api-key" : "Authorization"] = anthropic ? key : "Bearer #{key}"
         end
