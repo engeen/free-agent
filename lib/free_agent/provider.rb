@@ -22,7 +22,8 @@ module FreeAgent
   class Provider
     attr_reader :cfg
 
-    def initialize(cfg, inbox: nil, audit: nil)
+    def initialize(cfg, inbox: nil, audit: nil, extra_tools: [])
+      @extra_tools = extra_tools
       @audit = audit
       @inbox = inbox
       @cfg = Services.resolve(cfg) if cfg["provider"]
@@ -34,6 +35,7 @@ module FreeAgent
       schemas = [{name: "ask_user", description: "Pause for the user when missing information materially changes the task. Ask one specific question; optionally suggest short answers. Call this tool alone.",
         parameters: {type: "object", properties: {question: {type: "string"}, choices: {type: "array", maxItems: 6, items: {type: "string"}}},
           required: ["question"], additionalProperties: false}}]
+      schemas.concat(@extra_tools)
       schemas << Bash::SCHEMA if cfg.fetch("bash_enabled", true)
       catalog = cfg.fetch("model_catalog", {})
       if catalog.any?

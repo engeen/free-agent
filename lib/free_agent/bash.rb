@@ -79,7 +79,7 @@ module FreeAgent
 
     def environment(cfg)
       policy = cfg.fetch("shell_environment_policy", {})
-      env = ENV.to_h.except("FREE_AGENT_CONNECTIONS", "FREE_BOT_PROVIDER_KEY", "FREE_BOT_PROVIDER_LOGIN")
+      env = ENV.to_h.except("FREE_AGENT_MCP", "FREE_AGENT_CONNECTIONS", "FREE_BOT_PROVIDER_KEY", "FREE_BOT_PROVIDER_LOGIN")
       case policy["inherit"]
       when "none" then env.clear
       when "core" then env.select! { |k, _| %w[HOME LANG LC_ALL LC_CTYPE LOGNAME PATH SHELL TERM TMPDIR USER TZ].include?(k) }

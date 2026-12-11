@@ -68,6 +68,7 @@ module FreeAgent
     end
 
     def connect
+      @session_id = @version = nil
       if @spec["url"]
         @uri = URI(@spec.fetch("url"))
         raise ArgumentError, "Expected an HTTP URL" unless @uri.is_a?(URI::HTTP)
@@ -99,6 +100,7 @@ module FreeAgent
     def transmit(message)
       if @uri
         headers = expand(@spec.fetch("headers", {})).merge("Content-Type" => "application/json", "Accept" => "application/json, text/event-stream")
+        headers["Authorization"] = "Bearer #{@spec.fetch('bearer')}" if @spec.key?("bearer")
         headers["Mcp-Session-Id"] = @session_id if @session_id
         headers["MCP-Protocol-Version"] = @version if @version
         res = Net::HTTP.post(@uri, JSON.generate(message), headers)

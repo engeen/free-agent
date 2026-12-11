@@ -34,7 +34,7 @@ module FreeAgent
         input.rewind
         Tempfile.create("hook-out") do |out|
           Tempfile.create("hook-err") do |err|
-            pid = Process.spawn({"FREE_AGENT_CONNECTIONS" => nil, "FREE_BOT_PROVIDER_KEY" => nil, "FREE_BOT_PROVIDER_LOGIN" => nil}, *argv, chdir: cwd, in: input, out: out, err: err, pgroup: true)
+            pid = Process.spawn({"FREE_AGENT_MCP" => nil, "FREE_AGENT_CONNECTIONS" => nil, "FREE_BOT_PROVIDER_KEY" => nil, "FREE_BOT_PROVIDER_LOGIN" => nil}, *argv, chdir: cwd, in: input, out: out, err: err, pgroup: true)
             begin
               _, status = Timeout.timeout(seconds) { Process.wait2(pid) }
             ensure

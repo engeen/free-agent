@@ -3,6 +3,7 @@ require_relative "provider"
 require_relative "context"
 require_relative "snapshots"
 require_relative "model_files"
+require_relative "session_mcp"
 require_relative "decisions"
 
 module FreeAgent
@@ -170,7 +171,8 @@ module FreeAgent
           cfg.merge!(managed.slice("connection", "model_catalog", "bash_enabled"))
           cfg["docker_image"] ||= managed["docker_image"] if managed["docker_image"]
         end
-        provider = Provider.new(cfg, inbox: @inbox, audit: @audit)
+        mcp = SessionMCP.new
+        provider = Provider.new(cfg, inbox: @inbox, audit: @audit, extra_tools: mcp.schemas)
         session.adopt_edit
         remove_project_context(state) if cfg["context_mode"] == "programmatic"
         waiting = state["pending_question"]
@@ -285,7 +287,7 @@ module FreeAgent
               when "bash" then cfg.fetch("bash_enabled", true) ? Bash.new(session).run(args, i + 1) : "Bash disabled"
               when "ask_user" then "Supply a nonempty question and up to six short text choices."
               when "ask_model" then consult_model(cfg, args, state)
-              else "Unknown tool #{call['name']}"
+              else mcp.call(call["name"], args)
               end
             rescue JSON::ParserError, ArgumentError => e
               result = e.message
