@@ -1,3 +1,5 @@
+#!/bin/sh
+exec "${FREE_AGENT_RUBY:-ruby}" -x "$0" "$@"
 #!/usr/bin/env ruby
 require_relative "../lib/free_agent/cli"
 exit FreeAgent::CLI.new.run(ARGV)

@@ -39,7 +39,7 @@ class CLITest < Minitest::Test
         out, err, rc = Open3.capture3(vars, BIN, "--api-base", url, "--json", "-p", "start", chdir: dir)
         assert rc.success?, err
         events = out.lines.map { |l| JSON.parse(l) }
-        assert_includes events.map { |e| e["type"] }, "restart"
+        assert_includes events.map { |e| e["type"] }, "restart", events.select { |e| e["type"] == "tool_end" }.inspect
         assert_equal 1, events.select { |e| e["type"] == "session" }.map { |e| e["id"] }.uniq.size
         assert_equal "done", events.last.fetch("text")
         out, err, rc = Open3.capture3(vars, BIN, "-c", "-p", "continue", chdir: dir)

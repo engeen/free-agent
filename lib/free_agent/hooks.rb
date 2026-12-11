@@ -6,7 +6,9 @@ module FreeAgent
     module_function
 
     def run(session, event, **fields)
-      entries = Settings.read.fetch("hooks", {})[event]
+      hooks = Settings.read["hooks"]
+      return unless hooks.is_a?(Hash)
+      entries = hooks[event]
       return unless entries
       cwd = session.state.fetch("config").fetch("workdir")
       payload = JSON.generate(fields.merge(event: event, session: File.basename(session.path), cwd: cwd)) + "\n"

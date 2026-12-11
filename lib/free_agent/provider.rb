@@ -5,6 +5,7 @@ require_relative "bash"
 require_relative "stream"
 require_relative "settings"
 require_relative "services"
+require_relative "response_socket"
 
 module FreeAgent
   class APIError < StandardError
@@ -19,7 +20,8 @@ module FreeAgent
   class Provider
     attr_reader :cfg
 
-    def initialize(cfg)
+    def initialize(cfg, inbox: nil)
+      @inbox = inbox
       @cfg = Services.resolve(cfg) if cfg["provider"]
       @cfg ||= cfg
     end
@@ -55,11 +57,11 @@ module FreeAgent
       body.delete(:tools) unless tools
       body[:stream] = true
       body[:stream_options] = {include_usage: true} if protocol == "openai-chat"
-      raw = request(suffix, body, &listener)
-      decode(protocol, raw)
+      raw = request(suffix, body, steerable: tools && protocol == "openai-responses", &listener)
+      [*decode(protocol, raw), raw["_earlier_usage"]]
     end
 
-    def request(suffix, body = nil, &listener)
+    def request(suffix, body = nil, steerable: false, &listener)
       anthropic = cfg["provider"] == "anthropic"
       official = anthropic ? "https://api.anthropic.com/v1" : "https://api.openai.com/v1"
       base = cfg.fetch("api_base", official).delete_suffix("/")
@@ -78,6 +80,15 @@ module FreeAgent
         if key
           raise ArgumentError, "Use HTTPS to send credentials" unless uri.is_a?(URI::HTTPS) || %w[localhost 127.0.0.1 ::1].include?(uri.hostname)
           headers[anthropic ? "x-api-key" : "Authorization"] = anthropic ? key : "Bearer #{key}"
+        end
+      end
+      if steerable && @inbox && !@inbox.ws_disabled && ResponseSocket.enabled?(cfg, uri)
+        begin
+          timeout = cfg.fetch("stream_idle_timeout_ms", 300_000) / 1000.0
+          return ResponseSocket.new(uri, @inbox, timeout).complete(headers, body, &listener)
+        rescue ResponseSocket::Unavailable => e
+          @inbox.ws_disabled = true
+          warn "#{e.message}; continuing over HTTP"
         end
       end
       attempt = 0

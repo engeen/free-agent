@@ -7,7 +7,8 @@ module FreeAgent
   class Agent
     PRICES = JSON.parse(File.read(File.join(__dir__, "pricing.json"))).freeze
     attr_reader :session
-    def initialize(session, &events)
+    def initialize(session, inbox: nil, &events)
+      @inbox = inbox
       @session = session
       @events = events || ->(*) {}
     end
@@ -71,7 +72,7 @@ module FreeAgent
       session.lock do
         state = session.state
         cfg = state.fetch("config")
-        provider = Provider.new(cfg)
+        provider = Provider.new(cfg, inbox: @inbox)
         session.adopt_edit
         recover(state)
         snapshots = Snapshots.new(session)
@@ -97,9 +98,16 @@ module FreeAgent
             meter(state, summary_usage)
             session.save
           end
+          queued = Array(state.delete("queued_messages")) + Array(@inbox&.take)
+          queued.each do |text|
+            state["items"] << note(text)
+            state["before_edit"] << note(text) if state["before_edit"]
+            emit("user", text: text, queued: true)
+          end
+          session.publish unless queued.empty?
           emit("model_call", turn: state["turn"] + 1)
           begin
-            output, usage, incomplete = provider.complete(state.fetch("items"), instructions) { |t| @events.call("delta", {text: t}) }
+            output, usage, incomplete, earlier_usage = provider.complete(state.fetch("items"), instructions) { |t| @events.call("delta", {text: t}) }
           rescue APIError => e
             if !compacted && e.message.match?(/context_length_exceeded|context window|prompt is too long/i) && (summary_usage = context.compact(provider, force: true))
               compacted = true
@@ -117,9 +125,13 @@ module FreeAgent
           compacted = false
           state.delete("before_edit")
           state["turn"] += 1
+          Array(earlier_usage).each { |u| meter(state, u) }
+          output.select { |i| i["role"] == "user" }.each do |i|
+            emit("user", text: i["content"].first["text"], steered: true)
+          end
           status = meter(state, usage)
           calls = output.select { |i| i["type"] == "function_call" }
-          text = output.select { |i| i["type"] == "message" }.flat_map { |i| Array(i["content"]) }
+          text = output.select { |i| i["type"] == "message" && i["role"] == "assistant" }.flat_map { |i| Array(i["content"]) }
                        .map { |p| p["text"] || p["refusal"] }.compact.join
           emit("assistant", text: text) unless text.empty?
           empty = output.empty? || (calls.empty? && text.empty? && !incomplete) ? empty + 1 : 0
@@ -145,6 +157,7 @@ module FreeAgent
           emit("meter", text: status)
           restart = File.exist?(session.file("restart"))
           done = calls.empty? && !incomplete && !text.empty? && !restart
+          done = false if done && @inbox && !@inbox.entries.empty?
           state["status"] = done ? "idle" : "running"
           session.publish
           if restart

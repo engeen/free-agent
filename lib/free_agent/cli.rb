@@ -4,6 +4,7 @@ require_relative "agent"
 require_relative "settings"
 require "io/console"
 require_relative "mcp"
+require_relative "inbox"
 
 module FreeAgent
   class CLI
@@ -36,7 +37,8 @@ module FreeAgent
       parser.parse!(argv)
       return 0 if @help
       ENV["PATH"] = ([File.dirname(@bin)] + ENV.fetch("PATH", "").split(File::PATH_SEPARATOR)).uniq.join(File::PATH_SEPARATOR)
-      config = Settings.read.except("hooks")
+      config = Settings.read
+      config.delete("hooks")
       if @overrides["api_base"] && @overrides["api_base"] != config["api_base"]
         config.delete("api_key_env")
       end
@@ -130,6 +132,7 @@ module FreeAgent
     end
 
     def announce_session
+      @ws_disabled = false
       Hooks.run(@s, "on_session_start")
       event("session", id: File.basename(@s.path))
     end
@@ -137,6 +140,8 @@ module FreeAgent
     def event(type, data)
       if @json
         puts JSON.generate(data.merge(type: type))
+      elsif type == "queued"
+        warn "Clarification queued"
       elsif type == "delta" && @interactive_output
         @streamed = true
         print data[:text]
@@ -150,14 +155,27 @@ module FreeAgent
       @streamed = false
       prompt = @project.expand(prompt) if prompt
       started = Process.clock_gettime(Process::CLOCK_MONOTONIC)
-      status, reply = Agent.new(@s) { |t, d| event(t, d) }.run(prompt)
+      inbox = Inbox.new if interactive && $stdin.tty?
+      inbox.ws_disabled = @ws_disabled if inbox
+      agent = Agent.new(@s, inbox: inbox) { |t, d| event(t, d) }
+      status = reply = nil
+      loop do
+        status, reply = inbox ? interactive_turn(agent, prompt, inbox) : agent.run(prompt)
+        break if status == :restart || !inbox || inbox.entries.empty?
+        # A line may arrive just as the worker finishes saving its final reply.
+        prompt = nil
+      end
       if status == :restart
-        args = [@bin, "--resume", File.basename(@s.path), "--resume-turn"]
+        queued = inbox&.take
+        @s.lock { @s.state["queued_messages"] = queued; @s.save } if queued && !queued.empty?
+        args = [RbConfig.ruby, "-x", @bin, "--resume", File.basename(@s.path), "--resume-turn"]
         args << "--json" if @json
         exec({"FREE_AGENT_RESTART_INTERACTIVE" => interactive ? "1" : "0"}, *args)
       end
       @json ? event("result", text: reply) : puts(@streamed ? "" : reply)
     ensure
+      @ws_disabled = inbox.ws_disabled if inbox
+      inbox&.close
       if started && status != :restart
         outcome = if $!.is_a?(Interrupt)
           "interrupted"
@@ -170,6 +188,48 @@ module FreeAgent
         end
         Hooks.run(@s, "post_turn", status: outcome, elapsed_s: (Process.clock_gettime(Process::CLOCK_MONOTONIC) - started).round(1))
       end
+    end
+
+    def interactive_turn(agent, prompt, inbox)
+      finished, signal = IO.pipe
+      worker = Thread.new do
+        Thread.current.report_on_exception = false
+        begin
+          agent.run(prompt)
+        ensure
+          signal.close
+        end
+      end
+      readers = [finished, $stdin]
+      loop do
+        ready = IO.select(readers).first
+        break if ready.include?(finished)
+        line = $stdin.gets
+        unless line
+          readers.delete($stdin)
+          next
+        end
+        text = line.strip
+        next if text.empty?
+        if %r{\A/(?:quit|exit|fork|branch|undo|diff|skills|status|usage|context|model)(?:\s|$)}.match?(text)
+          warn "Wait for the current turn to finish before using a slash command"
+        else
+          inbox.offer(text)
+          event("queued", text: text)
+        end
+      end
+      worker.value
+    ensure
+      if worker&.alive?
+        worker.raise(Interrupt)
+        begin
+          worker.join
+        rescue Interrupt
+          # The terminal already received the interrupt.
+        end
+      end
+      finished&.close
+      signal&.close unless signal&.closed?
     end
 
     def interactive_loop

@@ -80,7 +80,7 @@ module FreeAgent
       env.reject! { |k, _| matches.call(excludes, k) }
       includes = Array(policy["include_only"])
       env.select! { |k, _| matches.call(includes, k) } unless includes.empty?
-      env.merge(policy.fetch("set", {})).merge("FREE_AGENT_SESSION" => @session.path)
+      env.merge(policy.fetch("set", {})).merge("FREE_AGENT_SESSION" => @session.path, "FREE_AGENT_RUBY" => RbConfig.ruby)
     end
   end
 end
