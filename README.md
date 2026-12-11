@@ -52,3 +52,10 @@ free-agent --resume SESSION_ID -p "Продолжай"
 ### Docker для Bash
 
 Запуск `free-agent --docker-image free-bot-sandbox:local` привязывает образ к сессии. Задать его также можно в `config.json` через `docker_image`. Контейнер создаётся при первом вызове Bash или настроенного хука. Рабочий каталог примонтирован в `/workspace` с записью, а каталог исходной сессии — в `/session` для чтения. Ветки сохраняют отдельную историю под `/session/branches/<id>` и общий рабочий каталог и контейнер. CLI и HTTP-запросы к моделям остаются на хосте. Для собственного образа нужны Bash, sh, sleep и GNU timeout. Требуются локальный Docker Engine и доступные ему пути для bind mount.
+
+
+### Системный промпт и Decisions
+
+`free-agent --system-prompt 'Отвечай по-русски' -p 'Привет'` заменяет системный промпт основной модели. Тот же текст можно задать в `config.json` под ключом `system_prompt`. Выбор сохраняется в сессии. Для восстановления встроенного промпта передайте `--system-prompt ''` при продолжении сессии.
+
+Для OpenAI Decisions добавьте запись каталога с `model: gpt-6-luna` и `operation: decisions`. При вызове `ask_model` передайте вопрос в `prompt`, материал в `evidence` или изображения в `files`. Без дополнительных параметров результат содержит вероятность, с `choices` — выбор варианта, с `levels` — оценку по упорядоченным критериям. Запрос использует стандартный тариф Decisions. [Документация и тариф](https://developers.openai.com/api/docs/guides/decisions#pricing-and-availability)

@@ -35,18 +35,25 @@ module FreeAgent
       schemas << Bash::SCHEMA if cfg.fetch("bash_enabled", true)
       catalog = cfg.fetch("model_catalog", {})
       if catalog.any?
-        schemas << {name: "ask_model", description: "Ask a configured model a self-contained question. " +
+        schema = {name: "ask_model", description: "Ask a configured model a self-contained question. " +
           catalog.map { |id, entry| "#{id}: #{entry['label']} (#{entry['model']}, #{entry.fetch('operation', 'chat')})" }.join(", "),
           parameters: {type: "object", properties: {profile: {type: "string", enum: catalog.keys}, prompt: {type: "string"},
             files: {type: "array", maxItems: 5, items: {type: "string"}, description: "attachment:1 etc. or a file in the /workspace root. Image edits default to the most recent images."},
             output_filename: {type: "string", description: "Optional text, Markdown, CSV or JSON filename for the response"}},
             required: %w[profile prompt], additionalProperties: false}}
+        if catalog.values.any? { |entry| entry["operation"] == "decisions" }
+          schema[:parameters][:properties].merge!(
+            evidence: {type: "string", description: "Decisions: material to evaluate. Put the question in prompt. Images may be supplied via files."},
+            choices: {type: "array", items: {type: "string"}, description: "Decisions: distinct alternatives for a choice question"},
+            levels: {type: "array", minItems: 2, maxItems: 10, items: {type: "string"}, description: "Decisions: ordered criteria for a score. Omit both choices and levels for a predicate."})
+        end
+        schemas << schema
       end
       case protocol
       when "openai-responses"
         suffix = "/responses"
         body = {model: cfg.fetch("model"), input: items, instructions: instructions,
-                tools: schemas.map { |schema| schema.merge(type: "function") }, store: false}
+                tools: schemas.map { |schema| schema.merge(type: "function", strict: false) }, store: false}
         body[:reasoning] = {effort: cfg["reasoning_effort"]} if cfg["reasoning_effort"]
       when "openai-chat"
         suffix = "/chat/completions"

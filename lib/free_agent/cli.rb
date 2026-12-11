@@ -24,6 +24,7 @@ module FreeAgent
         o.on("--json", "Print JSON events") { @json = true }
         o.on("--context-mode MODE", %w[project programmatic], "Initial context: project or programmatic") { |v| @overrides["context_mode"] = v }
         o.on("--docker-image IMAGE", "Run Bash in a persistent Docker sandbox") { |v| @overrides["docker_image"] = v }
+        o.on("--system-prompt TEXT", "Override the main system prompt; empty restores the default") { |v| @overrides["system_prompt"] = v }
         o.on("--model ID") { |v| @overrides["model"] = v }
         o.on("--provider NAME") { |v| @overrides["provider"] = v }
         o.on("--api-base URL") { |v| @overrides["api_base"] = v }

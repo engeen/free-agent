@@ -3,6 +3,7 @@ require_relative "provider"
 require_relative "context"
 require_relative "snapshots"
 require_relative "model_files"
+require_relative "decisions"
 
 module FreeAgent
   class Agent
@@ -40,6 +41,8 @@ module FreeAgent
     end
 
     def instructions
+      override = session.state.dig("config", "system_prompt")
+      return override if override.is_a?(String) && !override.strip.empty?
       if session.state.dig("config", "docker_image")
         return "You are a coding assistant. Commands run inside the session Docker container in /workspace. " \
           "Session history is mounted read-only at #{session.container_path}. Use the provided tools as needed. " \
@@ -88,6 +91,12 @@ module FreeAgent
       raise ArgumentError, "Expected a question" unless prompt.is_a?(String) && !prompt.strip.empty?
       return "Cost limit reached" if cfg["max_cost_usd"] && state["cost"] >= cfg["max_cost_usd"]
       provider = Provider.new(entry, audit: @audit)
+      if entry["operation"] == "decisions"
+        images = @files.inputs(args.fetch("files", []))
+        raw = provider.request("/decisions", Decisions.request(entry.fetch("model"), args, images))
+        meter(state, raw["usage"], entry, primary: false) if raw["usage"]
+        return JSON.generate(raw.fetch("answers"))
+      end
       if entry["operation"] == "image_edit"
         parts = args.key?("files") ? @files.inputs(args["files"]) : @files.edit_sources
         unless parts.any? && parts.all? { |part| part["type"] == "input_image" }

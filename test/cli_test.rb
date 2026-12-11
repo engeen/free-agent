@@ -36,16 +36,18 @@ class CLITest < Minitest::Test
       begin
         vars = {"FREE_AGENT_HOME" => dir}
         url = "http://127.0.0.1:#{server.addr[1]}/v1"
-        out, err, rc = Open3.capture3(vars, BIN, "--api-base", url, "--json", "-p", "start", chdir: dir)
+        out, err, rc = Open3.capture3(vars, BIN, "--api-base", url, "--system-prompt", "Project reviewer", "--json", "-p", "start", chdir: dir)
         assert rc.success?, err
         events = out.lines.map { |l| JSON.parse(l) }
         assert_includes events.map { |e| e["type"] }, "restart", events.select { |e| e["type"] == "tool_end" }.inspect
         assert_equal 1, events.select { |e| e["type"] == "session" }.map { |e| e["id"] }.uniq.size
         assert_equal "done", events.last.fetch("text")
-        out, err, rc = Open3.capture3(vars, BIN, "-c", "-p", "continue", chdir: dir)
+        out, err, rc = Open3.capture3(vars, BIN, "-c", "--system-prompt", "", "-p", "continue", chdir: dir)
         assert rc.success?, err
         assert_equal "done\n", out
         Timeout.timeout(2) { worker.value }
+        assert_equal ["Project reviewer", "Project reviewer"], requests.first(2).map { |r| r.fetch("instructions") }
+        assert_includes requests.last.fetch("instructions"), "To reload the runtime"
         assert_equal "once\n", File.read(File.join(dir, "count"))
         assert requests[1]["input"].any? { |i| i["type"] == "function_call_output" && i["output"].include?("[exit 0") }
         assert requests.last["input"].any? { |i| i["role"] == "assistant" }
