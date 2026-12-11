@@ -277,12 +277,13 @@ module FreeAgent
             begin
               args = JSON.parse(call.fetch("arguments"))
               raise ArgumentError, "Expected a JSON object" unless args.is_a?(Hash)
-              description = args["description"]
+              activity = {name: call["name"], description: args["description"]}
               if call["name"] == "ask_model"
-                label = cfg.dig("model_catalog", args["profile"], "label")
-                description = "Консультация с моделью #{label}" if label
+                profile = cfg.dig("model_catalog", args["profile"]) || {}
+                activity[:operation] = profile.fetch("operation", "chat")
+                activity[:description] = "Консультация с моделью #{profile['label']}" if profile["label"]
               end
-              emit("tool_start", name: call["name"], description: description)
+              emit("tool_start", **activity)
               result = case call["name"]
               when "bash" then cfg.fetch("bash_enabled", true) ? Bash.new(session).run(args, i + 1) : "Bash disabled"
               when "attach_file"
