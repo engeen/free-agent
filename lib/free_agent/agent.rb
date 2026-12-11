@@ -1,8 +1,10 @@
 require_relative "session"
 require_relative "provider"
+require_relative "context"
 
 module FreeAgent
   class Agent
+    PRICES = JSON.parse(File.read(File.join(__dir__, "pricing.json"))).freeze
     attr_reader :session
     def initialize(session, &events)
       @session = session
@@ -27,12 +29,18 @@ module FreeAgent
       state["cached"] += cached
       state["output"] += output
       cfg = state.fetch("config")
-      rates = cfg.dig("prices", cfg["model"])
+      rates = cfg["pricing_per_token"] || PRICES[cfg["model"]]
       if rates
-        state["cost"] += ((input - cached) * rates.fetch("input") + cached * rates.fetch("cached", rates["input"]) +
-                         output * rates.fetch("output")) / 1_000_000.0
+        rates = rates.fetch("long", rates) if input > rates.fetch("long_above", 272_000)
+        written = usage["cache_creation_input_tokens"] || usage.dig("input_tokens_details", "cache_write_tokens") || 0
+        amount = [input - cached - written, 0].max * rates.fetch("input", 0) + cached * rates.fetch("cached_input", 0) +
+                 written * rates.fetch("cache_write", rates.fetch("input", 0)) + output * rates.fetch("output", 0)
+      else
+        amount = usage["cost_usd"]
       end
-      cost = rates ? format(" | $%.4f", state["cost"]) : ""
+      state["cost"] += amount if amount
+      state["context_tokens"] = input
+      cost = amount ? format(" | $%.4f", state["cost"]) : ""
       window = cfg["context_window"] ? "/#{cfg['context_window']}" : ""
       format("[harness] turn %d | context %d%s tokens | total in %d (cached %d) out %d%s | %.1f min elapsed",
              state["turn"], input, window, state["input"], state["cached"], state["output"], cost,
@@ -73,14 +81,27 @@ module FreeAgent
         session.publish
         start = state["turn"]
         empty = 0
+        context = Context.new(session)
+        compacted = false
         loop do
           if cfg["max_turns"] && state["turn"] - start >= cfg["max_turns"]
             raise IOError, "Maximum number of turns reached"
           end
           raise IOError, "Cost limit reached" if cfg["max_cost_usd"] && state["cost"] >= cfg["max_cost_usd"]
+          if !compacted && (summary_usage = context.compact(provider))
+            meter(state, summary_usage)
+            session.save
+          end
+          emit("model_call", turn: state["turn"] + 1)
           begin
             output, usage, incomplete = provider.complete(state.fetch("items"), instructions) { |t| @events.call("delta", {text: t}) }
           rescue APIError => e
+            if !compacted && e.message.match?(/context_length_exceeded|context window|prompt is too long/i) && (summary_usage = context.compact(provider, force: true))
+              compacted = true
+              meter(state, summary_usage)
+              session.save
+              next
+            end
             raise unless [400, 422].include?(e.status) && state["before_edit"]
             state["items"] = state.delete("before_edit")
             state["items"] << note("[harness] Provider rejected the transcript edit. Previous context restored.")
@@ -88,6 +109,7 @@ module FreeAgent
             session.publish
             next
           end
+          compacted = false
           state.delete("before_edit")
           state["turn"] += 1
           status = meter(state, usage)
