@@ -16,7 +16,7 @@ module FreeAgent
     def parser
       OptionParser.new do |o|
         o.banner = "Usage: free-agent [options] [sessions | models | restart]"
-        o.on("-p", "--prompt TEXT", "Run once; use - for stdin") { |v| @prompt = v }
+        o.on("-p", "--prompt TEXT", "Run once; enter clarifications on a terminal, or use - for stdin") { |v| @prompt = v }
         o.on("-c", "--continue", "Continue the latest session here") { @recent = true }
         o.on("--fork", "--fork-session", "Continue in a copy of the selected session") { @fork = true }
         o.on("--resume ID") { |v| @id = v }
@@ -155,8 +155,8 @@ module FreeAgent
       @streamed = false
       prompt = @project.expand(prompt) if prompt
       started = Process.clock_gettime(Process::CLOCK_MONOTONIC)
-      inbox = Inbox.new if interactive && $stdin.tty?
-      inbox.ws_disabled = @ws_disabled if inbox
+      inbox = Inbox.new if $stdin.tty? && @prompt != "-"
+      inbox.ws_disabled = !interactive || @ws_disabled if inbox
       agent = Agent.new(@s, inbox: inbox) { |t, d| event(t, d) }
       status = reply = nil
       loop do
@@ -174,7 +174,7 @@ module FreeAgent
       end
       @json ? event("result", text: reply) : puts(@streamed ? "" : reply)
     ensure
-      @ws_disabled = inbox.ws_disabled if inbox
+      @ws_disabled = inbox.ws_disabled if interactive && inbox
       inbox&.close
       if started && status != :restart
         outcome = if $!.is_a?(Interrupt)
@@ -203,7 +203,8 @@ module FreeAgent
       readers = [finished, $stdin]
       loop do
         ready = IO.select(readers).first
-        break if ready.include?(finished)
+        # Consume an already submitted line even if the worker finished in the same poll.
+        break unless ready.include?($stdin)
         line = $stdin.gets
         unless line
           readers.delete($stdin)

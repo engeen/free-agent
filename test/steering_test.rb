@@ -12,21 +12,22 @@ class SteeringTest < Minitest::Test
     {type: "message", role: "assistant", content: [{type: "output_text", text: text}]}
   end
 
-  def run_cli(server, dir, steering:)
+  def run_cli(server, dir, steering:, prompt: nil)
     cfg = {api_base: "http://127.0.0.1:#{server.addr[1]}/v1", mid_turn_steering: steering, snapshots: false,
            projects: {File.realpath(dir) => {trusted: true}},
            hooks: {on_session_start: "cat >> hook.log", post_turn: "cat >> hook.log"}}
     File.write(File.join(dir, "config.json"), JSON.generate(cfg))
     PTY.open do |input, tty|
       out, writer = IO.pipe
-      pid = Process.spawn({"FREE_AGENT_HOME" => dir, "TERM" => "dumb"}, RbConfig.ruby, BIN, "--json",
+      args = prompt ? ["-p", prompt] : []
+      pid = Process.spawn({"FREE_AGENT_HOME" => dir, "TERM" => "dumb"}, RbConfig.ruby, BIN, "--json", *args,
                           chdir: dir, in: tty, out: writer, err: writer)
       writer.close
       begin
         Timeout.timeout(12) do
-          input.puts("original")
+          input.puts("original") unless prompt
           yield input, out
-          input.puts("/quit")
+          input.puts("/quit") unless prompt
           _, rc = Process.wait2(pid)
           pid = nil
           assert rc.success?, out.read
@@ -41,7 +42,7 @@ class SteeringTest < Minitest::Test
     end
     events = File.readlines(File.join(dir, "hook.log")).map { |line| JSON.parse(line) }
     assert_equal %w[on_session_start post_turn], events.map { |e| e["event"] }
-    assert_equal "replied", events.last["status"]
+    assert_equal(prompt ? "done" : "replied", events.last["status"])
   end
 
   def read_event(out, name)
@@ -55,18 +56,26 @@ class SteeringTest < Minitest::Test
   end
 
   def test_message_entered_during_bash_reaches_next_request
+    check_bash_clarification(nil)
+  end
+
+  def test_one_shot_prompt_accepts_terminal_clarification_and_exits
+    check_bash_clarification("Какие свежие новости в мире?")
+  end
+
+  def check_bash_clarification(prompt)
     Dir.mktmpdir do |dir|
       TCPServer.open("127.0.0.1", 0) do |server|
-        run_cli(server, dir, steering: false) do |input, out|
+        run_cli(server, dir, steering: false, prompt: prompt) do |input, out|
           call = {type: "function_call", name: "bash", call_id: "1", arguments: JSON.generate(command: "while [ ! -f go ]; do sleep 0.05; done; echo complete", description: "Wait")}
           http_response(server, [call])
           read_event(out, "tool_start")
-          input.puts("new constraint")
+          input.puts("интересует FoxNews")
           read_event(out, "queued")
           File.write(File.join(dir, "go"), "")
           request = http_response(server, [answer_item("done")]).fetch("input")
-          assert_equal 1, request.count { |i| i["content"].to_s.include?("new constraint") }
-          assert_operator request.index { |i| i["type"] == "function_call_output" }, :<, request.index { |i| i["content"].to_s.include?("new constraint") }
+          assert_equal 1, request.count { |i| i["content"].to_s.include?("интересует FoxNews") }
+          assert_operator request.index { |i| i["type"] == "function_call_output" }, :<, request.index { |i| i["content"].to_s.include?("интересует FoxNews") }
           read_event(out, "result")
         end
       end
