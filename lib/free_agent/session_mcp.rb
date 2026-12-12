@@ -13,7 +13,7 @@ module FreeAgent
         unless uri.is_a?(URI::HTTPS) || (uri.is_a?(URI::HTTP) && %w[127.0.0.1 localhost ::1].include?(uri.hostname))
           raise ArgumentError, "MCP requires HTTPS or loopback"
         end
-        client = MCP.new("url" => uri.to_s, "bearer" => spec.fetch("bearer_token"), "timeout_s" => 15)
+        client = MCP.new("url" => uri.to_s, "timeout_s" => Integer(spec.fetch("timeout_s", 15)).clamp(1, 120), **(spec["bearer_token"] ? {"bearer" => spec["bearer_token"]} : {}))
         begin
           client.connect do
             cursor = nil
@@ -43,6 +43,15 @@ module FreeAgent
       client, remote = @tools.fetch(key)
       client.connect do
         result = client.request("tools/call", {name: remote, arguments: args})
+        if block_given? && !result["isError"]
+          result.fetch("content", []).each do |part|
+            next unless part["type"] == "image" && %w[image/png image/jpeg image/webp].include?(part["mimeType"])
+            data = part["data"]
+            raise ArgumentError, "Invalid MCP image" unless data.is_a?(String) && data.bytesize <= 8_000_000 && data.match?(/\A[A-Za-z0-9+\/]+=*\z/)
+            yield({"type" => "input_image", "image_url" => "data:#{part.fetch("mimeType")};base64,#{data}"})
+            part.replace({"type" => "text", "text" => "Image supplied in the next visual observation."})
+          end
+        end
         JSON.generate(result.slice("content", "isError", "structuredContent"))
       end
     rescue IOError, SystemCallError, SocketError, Timeout::Error, JSON::ParserError, KeyError, OpenSSL::SSL::SSLError

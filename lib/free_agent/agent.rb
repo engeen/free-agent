@@ -272,6 +272,7 @@ module FreeAgent
             emit("meter", text: status)
             return [:awaiting_user, pending]
           end
+          observations = []
           calls.each_with_index do |call, i|
             break if i.positive? && @checkpoint && receive_updates(state, false, calls: calls.drop(i))
             begin
@@ -291,7 +292,7 @@ module FreeAgent
                 deliver_file(*@files.workspace_text(args.fetch("filename", nil)), state)
               when "ask_user" then "Supply a nonempty question and up to six short text choices."
               when "ask_model" then consult_model(cfg, args, state)
-              else mcp.call(call["name"], args)
+              else mcp.call(call["name"], args) { |image| observations << image }
               end
             rescue JSON::ParserError, ArgumentError => e
               result = e.message
@@ -300,6 +301,7 @@ module FreeAgent
             session.save
             emit("tool_end", result: result)
           end
+          state["items"] << {"role" => "user", "content" => observations} unless observations.empty?
           session.adopt_edit(state["items"].drop(first))
           state["items"] << note(status) if cfg.fetch("status_line", true)
           emit("meter", text: status)
