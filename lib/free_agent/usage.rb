@@ -28,7 +28,9 @@ module FreeAgent
       input = usage["input_tokens"] || usage.fetch("prompt_tokens", 0)
       input += cached + usage.fetch("cache_creation_input_tokens", 0) if %w[anthropic azure-claude bedrock vertex-claude].include?(cfg["provider"])
       output = usage["output_tokens"] || usage.fetch("completion_tokens", 0)
-      rates = cfg["pricing_per_token"] || PRICES[cfg["operation"] == "decisions" ? "#{cfg["model"]}/decisions" : cfg["model"]]
+      model = cfg["operation"] == "decisions" ? "#{cfg["model"]}/decisions" : cfg["model"]
+      base = cfg["api_base"].to_s.delete_suffix("/")
+      rates = cfg["pricing_per_token"] || PRICES["#{base}/#{model}"] || PRICES[model]
       if rates && rates.key?("image_input")
         amount = image_cost(rates, usage) || usage["cost_usd"]
       elsif rates

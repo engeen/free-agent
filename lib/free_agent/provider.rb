@@ -30,13 +30,20 @@ module FreeAgent
       @cfg ||= cfg
     end
 
+    def self.consultation_tools(cfg, extra_tools)
+      names = extra_tools.map { |schema| schema.fetch(:name) }
+      names << "bash" if cfg.fetch("bash_enabled", true)
+      names << "attach_file" if cfg["context_mode"] == "programmatic"
+      names
+    end
+
     def complete(items, instructions, tools: true, &listener)
       protocol = cfg.fetch("provider")
       schemas = [{name: "ask_user", description: "Pause for the user when missing information materially changes the task. Ask one specific question; optionally suggest short answers. Call this tool alone.",
         parameters: {type: "object", properties: {question: {type: "string"}, choices: {type: "array", maxItems: 6, items: {type: "string"}}},
           required: ["question"], additionalProperties: false}}]
       if cfg["context_mode"] == "programmatic"
-        schemas << {name: "attach_file", description: "After creating a requested CSV, JSON, Markdown or text file with Bash, call this tool to attach it to the user reply. A sandbox link alone does not deliver a file.",
+        schemas << {name: "attach_file", description: "After creating a requested PNG, CSV, JSON, Markdown or text file with Bash, call this tool to attach it to the user reply. A sandbox link alone does not deliver a file.",
           parameters: {type: "object", properties: {filename: {type: "string", description: "File in the /workspace root"}},
             required: ["filename"], additionalProperties: false}}
       end
@@ -50,6 +57,11 @@ module FreeAgent
             files: {type: "array", maxItems: 5, items: {type: "string"}, description: "attachment:1 etc. or a file in the /workspace root. Image edits default to the most recent images."},
             output_filename: {type: "string", description: "Optional text, Markdown, CSV or JSON filename for the response"}},
             required: %w[profile prompt], additionalProperties: false}}
+        available = self.class.consultation_tools(cfg, @extra_tools)
+        if available.any?
+          schema[:parameters][:properties][:tools] = {type: "array", items: {type: "string", enum: available},
+            description: "For text consultations, select the tools needed for this subtask. Omit or pass [] for no tools."}
+        end
         if catalog.values.any? { |entry| entry["operation"] == "decisions" }
           schema[:parameters][:properties].merge!(
             evidence: {type: "string", description: "Decisions: material to evaluate. Put the question in prompt. Images may be supplied via files."},
@@ -58,6 +70,7 @@ module FreeAgent
         end
         schemas << schema
       end
+      schemas.select! { |schema| tools.include?(schema.fetch(:name)) } if tools.is_a?(Array)
       case protocol
       when "openai-responses"
         suffix = "/responses"

@@ -29,14 +29,20 @@ module FreeAgent
       end
     end
 
-    def workspace_text(filename)
+    def workspace_attachment(filename)
       raise ArgumentError, "Expected a filename" unless filename.is_a?(String)
       name = safe_name(filename.delete_prefix("/workspace/"))
       mime = TYPES[File.extname(name).downcase]
-      raise ArgumentError, "Choose CSV, JSON, Markdown or plain text" unless mime&.start_with?("text/") || mime == "application/json"
+      unless mime == "image/png" || mime&.start_with?("text/") || mime == "application/json"
+        raise ArgumentError, "Choose PNG, CSV, JSON, Markdown or plain text"
+      end
       bytes = read_regular(File.join(@session.state.fetch("config").fetch("workdir"), name))
-      text = bytes.force_encoding(Encoding::UTF_8)
-      raise ArgumentError, "Expected a UTF-8 text file" unless text.valid_encoding? && !text.include?("\0")
+      if mime == "image/png"
+        raise ArgumentError, "Expected a PNG image" unless bytes.start_with?("\x89PNG\r\n\x1a\n".b)
+      else
+        text = bytes.force_encoding(Encoding::UTF_8)
+        raise ArgumentError, "Expected a UTF-8 text file" unless text.valid_encoding? && !text.include?("\0")
+      end
       [bytes, name, mime]
     end
 

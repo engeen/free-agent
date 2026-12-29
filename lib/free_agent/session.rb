@@ -18,7 +18,9 @@ module FreeAgent
       path = File.join(home, "sessions", SecureRandom.uuid)
       Dir.mkdir(path, 0o700)
       session = new(path)
-      session.save(config: config, items: [], turn: 0, started: Time.now.to_f,
+      config = config.dup
+      history = config.delete("initial_chat_history") || []
+      session.save(config: config, items: history, turn: 0, started: Time.now.to_f,
                    input: 0, cached: 0, output: 0, cost: 0, status: "idle")
       session
     end

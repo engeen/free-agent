@@ -36,7 +36,7 @@ With `-p`, the CLI writes the final answer to stdout and the session ID and acti
 | `bash` | Runs `bash -lc` in the working directory and returns output and exit status. The session retains the full output. You can configure both the timeout and how much output the model receives. |
 | `ask_user` | Pauses the task with a question and up to six choices. The user can also give a free-form answer. |
 | `ask_model` | Sends a question and selected files to a model in the configured catalog. Profiles support text consultation, image editing, and Decisions. Usage counts toward the current session. |
-| `attach_file` | In `programmatic` mode, attaches a UTF-8 file from the workspace root to the reply. Accepts CSV, TXT, Markdown, and JSON files up to 20 MiB each. |
+| `attach_file` | In `programmatic` mode, attaches a file from the workspace root to the reply. Accepts PNG images and UTF-8 CSV, TXT, Markdown, and JSON files up to 20 MiB each. |
 | MCP tools | Expose external functions, such as searching a user's document library. An application can supply multiple servers, each with its own description and token. |
 
 ## Docker sandbox
@@ -85,7 +85,7 @@ Select the primary model with `--model ID` at launch or `/model ID` in the inter
 
 To send attachments, run the CLI with `--prompt-json -p -` and write a JSON object to stdin. Supply the prompt in `text`, images as data URLs in the `images` array, and documents in the `files` array. Each document has a `filename` and a `file_data` field containing a Base64 data URL. A request accepts up to five attachments in total. Supported input types are PNG, JPEG, WebP, GIF, PDF, TXT, Markdown, CSV, and JSON. Individual model APIs determine which formats they can read.
 
-`ask_model` accepts attachment references such as `attachment:1` and filenames from the workspace. An `image_edit` profile takes source images and returns a PNG. Subsequent edits can use the last edited image. A `decisions` profile can choose between options, score against an ordered scale, or evaluate a condition. For text consultations, set `output_filename` to receive the result as a file.
+`ask_model` accepts attachment references such as `attachment:1` and filenames from the workspace. An `image_edit` profile takes source images and returns a PNG. Subsequent edits can use the last edited image. A `decisions` profile can choose between options, score against an ordered scale, or evaluate a condition. For a text consultation, the calling model may pass a `tools` array containing `bash`, `attach_file`, or named MCP tools available in the session. An omitted or empty array requests a text-only consultation. The consultation shares the session workspace, Bash policy and budget, and returns its result to the caller. The main agent handles further delegation and user questions. For text consultations, set `output_filename` to receive the result as a file.
 
 To deliver a file produced by Bash, the agent calls `attach_file`. The CLI saves a copy in the session's `artifacts/` directory and emits an `artifact` event with the filename, MIME type, and Base64 data. The host application uses that event to attach the file to the reply.
 

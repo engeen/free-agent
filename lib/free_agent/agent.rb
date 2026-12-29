@@ -1,5 +1,6 @@
 require_relative "session"
 require_relative "provider"
+require_relative "prompt"
 require_relative "context"
 require_relative "snapshots"
 require_relative "model_files"
@@ -21,7 +22,11 @@ module FreeAgent
     end
 
     def emit(type, data = {})
-      @audit&.action(type, data)
+      if @audit && %w[model_call tool_start].include?(type)
+        @audit.action(type, data.merge(docker_image: session.state.dig("config", "docker_image")))
+      else
+        @audit&.action(type, data)
+      end
       session.journal(type, data)
       @events.call(type, data)
     end
@@ -43,20 +48,13 @@ module FreeAgent
              (Time.now.to_f - state["started"]) / 60)
     end
 
-    def instructions
-      override = session.state.dig("config", "system_prompt")
+    def instructions(consultation: false)
+      cfg = session.state.fetch("config")
+      override = cfg["system_prompt"]
       return override if override.is_a?(String) && !override.strip.empty?
-      if session.state.dig("config", "docker_image")
-        return "You are a coding assistant. Commands run inside the session Docker container in /workspace. " \
-          "Session history is mounted read-only at #{session.container_path}. Use the provided tools as needed. " \
-          "Use ask_model with an image_edit profile to edit uploaded images. Use attachment:1 through attachment:5 for uploaded files. " \
-          "Generated files are attached to your reply automatically."
-      end
-      return "Answer the supplied request using the available tools." if session.state.dig("config", "context_mode") == "programmatic"
-      File.read(File.join(__dir__, "prompt.md"))
-          .gsub("{transcript_path}") { session.file("transcript.json") }
-          .gsub("{image_part}", "an input_image part with a data URL")
-          .concat("\nTo reload the runtime, run free-agent restart through bash. The current session will continue.")
+      docker_path = session.container_path if cfg["docker_image"]
+      transcript = session.file("transcript.json") unless docker_path || consultation || cfg["context_mode"] == "programmatic"
+      Prompt.render(docker_path: docker_path, transcript_path: transcript, consultation: consultation)
     end
 
     def remove_project_context(state)
@@ -88,7 +86,7 @@ module FreeAgent
       {"type" => "function_call_output", "call_id" => call.fetch("call_id"), "output" => text}
     end
 
-    def consult_model(cfg, args, state)
+    def consult_model(cfg, args, state, mcp, turn_limit)
       entry = cfg.fetch("model_catalog", {}).fetch(args.fetch("profile")) { raise ArgumentError, "Unknown model profile" }
       prompt = args.fetch("prompt")
       raise ArgumentError, "Expected a question" unless prompt.is_a?(String) && !prompt.strip.empty?
@@ -116,9 +114,44 @@ module FreeAgent
       end
       message = note(prompt)
       message["content"].concat(@files.inputs(args.fetch("files", [])))
-      output, usage, incomplete = provider.complete([message], "Answer the supplied question.", tools: false)
-      meter(state, usage, entry, primary: false)
-      text = output.flat_map { |item| Array(item["content"]) }.filter_map { |part| part["text"] }.join
+      allowed = args.fetch("tools", [])
+      available = Provider.consultation_tools(cfg, mcp.schemas)
+      unless allowed.is_a?(Array) && (allowed - available).empty?
+        raise ArgumentError, "Choose consultation tools from: #{available.join(', ')}"
+      end
+      child_cfg = entry.merge(cfg.slice("context_mode"), "bash_enabled" => cfg.fetch("bash_enabled", true))
+      provider = Provider.new(child_cfg, audit: @audit, extra_tools: mcp.schemas)
+      items = [message]
+      text = nil
+      incomplete = false
+      loop do
+        return "Maximum number of turns reached" if turn_limit && state["turn"] >= turn_limit
+        return "Cost limit reached" if cfg["max_cost_usd"] && state["cost"] >= cfg["max_cost_usd"]
+        output, usage, incomplete, earlier = provider.complete(items, instructions(consultation: true), tools: allowed)
+        state["turn"] += 1
+        [*earlier, usage].each { |u| meter(state, u, entry, primary: false) }
+        session.save
+        calls = output.select { |item| item["type"] == "function_call" }
+        text = output.select { |item| item["role"] == "assistant" }.flat_map { |item| Array(item["content"]) }
+          .filter_map { |part| part["text"] || part["refusal"] }.join
+        break if calls.empty?
+        return "Selected model requested a tool outside its delegation." unless calls.all? { |call| allowed.include?(call["name"]) }
+        items.concat(output)
+        observations = []
+        calls.each_with_index do |call, index|
+          begin
+            arguments = JSON.parse(call.fetch("arguments"))
+            raise ArgumentError, "Expected a JSON object" unless arguments.is_a?(Hash)
+            emit("tool_start", name: call["name"], description: arguments["description"])
+            result = execute_tool(call["name"], arguments, state, "sub#{index + 1}", mcp, observations)
+          rescue JSON::ParserError, ArgumentError, KeyError => e
+            result = e.message
+          end
+          items << tool_output(call, result)
+          emit("tool_end", name: call["name"], result: result)
+        end
+        items << {"role" => "user", "content" => observations} unless observations.empty?
+      end
       if args["output_filename"] && !incomplete
         name = args.fetch("output_filename")
         raise ArgumentError, "Expected a filename" unless name.is_a?(String)
@@ -131,6 +164,17 @@ module FreeAgent
       "Selected model returned HTTP #{e.status}; no result was produced"
     rescue IOError, SystemCallError, Timeout::Error, KeyError, IndexError
       "The selected model could not complete this request"
+    end
+
+    def execute_tool(name, args, state, index, mcp, observations)
+      cfg = state.fetch("config")
+      case name
+      when "bash" then cfg.fetch("bash_enabled", true) ? Bash.new(session).run(args, index) : "Bash disabled"
+      when "attach_file"
+        raise ArgumentError, "Attachment delivery unavailable" unless cfg["context_mode"] == "programmatic"
+        deliver_file(*@files.workspace_attachment(args.fetch("filename", nil)), state)
+      else mcp.call(name, args) { |image| observations << image }
+      end
     end
 
     def deliver_file(bytes, name, mime, state)
@@ -168,7 +212,7 @@ module FreeAgent
         cfg = state.fetch("config")
         if ENV["FREE_BOT_MANAGED_SESSION"] == "1"
           managed = Settings.read
-          cfg.merge!(managed.slice("connection", "model_catalog", "bash_enabled"))
+          cfg.merge!(managed.slice("connection", "model_catalog", "bash_enabled", "pricing_per_token", "customer_prompt"))
           cfg["docker_image"] ||= managed["docker_image"] if managed["docker_image"]
         end
         mcp = SessionMCP.new
@@ -202,12 +246,12 @@ module FreeAgent
         state["status"] = "running"
         session.publish
         @events.call("question_answered", {call_id: waiting["call_id"]}) if waiting
-        start = state["turn"]
+        turn_limit = state["turn"] + cfg["max_turns"] if cfg["max_turns"]
         empty = 0
         context = Context.new(session)
         compacted = false
         loop do
-          if cfg["max_turns"] && state["turn"] - start >= cfg["max_turns"]
+          if turn_limit && state["turn"] >= turn_limit
             raise IOError, "Maximum number of turns reached"
           end
           raise IOError, "Cost limit reached" if cfg["max_cost_usd"] && state["cost"] >= cfg["max_cost_usd"]
@@ -223,9 +267,15 @@ module FreeAgent
             emit("user", text: text, queued: true)
           end
           session.publish unless queued.empty?
-          emit("model_call", turn: state["turn"] + 1)
+          emit("model_call", turn: state["turn"] + 1, model: cfg["model"])
           begin
-            output, usage, incomplete, earlier_usage = provider.complete(state.fetch("items"), instructions) { |t| @events.call("delta", {text: t}) }
+            items = state.fetch("items")
+            # Keep user preferences at user authority and out of the persisted transcript.
+            customer_prompt = cfg["customer_prompt"]
+            if customer_prompt.is_a?(String) && !customer_prompt.strip.empty?
+              items = [note("Customer chatbot prompt:\n#{customer_prompt}"), *items]
+            end
+            output, usage, incomplete, earlier_usage = provider.complete(items, instructions) { |t| @events.call("delta", {text: t}) }
           rescue APIError => e
             if !compacted && e.message.match?(/context_length_exceeded|context window|prompt is too long/i) && (summary_usage = context.compact(provider, force: true))
               compacted = true
@@ -265,6 +315,7 @@ module FreeAgent
             next
           end
           if pending
+            @audit&.action("tool_start", name: "ask_user", description: pending["question"])
             (calls - [question_call]).each { |call| state["items"] << tool_output(call, "Deferred until the user replies; request again if needed.") }
             state["pending_question"] = pending
             state["status"] = "awaiting_user"
@@ -281,25 +332,22 @@ module FreeAgent
               activity = {name: call["name"], description: args["description"]}
               if call["name"] == "ask_model"
                 profile = cfg.dig("model_catalog", args["profile"]) || {}
+                activity[:model] = profile["model"]
                 activity[:operation] = profile.fetch("operation", "chat")
                 activity[:description] = "Консультация с моделью #{profile['label']}" if profile["label"]
               end
               emit("tool_start", **activity)
               result = case call["name"]
-              when "bash" then cfg.fetch("bash_enabled", true) ? Bash.new(session).run(args, i + 1) : "Bash disabled"
-              when "attach_file"
-                raise ArgumentError, "Attachment delivery unavailable" unless cfg["context_mode"] == "programmatic"
-                deliver_file(*@files.workspace_text(args.fetch("filename", nil)), state)
               when "ask_user" then "Supply a nonempty question and up to six short text choices."
-              when "ask_model" then consult_model(cfg, args, state)
-              else mcp.call(call["name"], args) { |image| observations << image }
+              when "ask_model" then consult_model(cfg, args, state, mcp, turn_limit)
+              else execute_tool(call["name"], args, state, i + 1, mcp, observations)
               end
             rescue JSON::ParserError, ArgumentError => e
               result = e.message
             end
             state["items"] << tool_output(call, result)
             session.save
-            emit("tool_end", result: result)
+            emit("tool_end", name: call["name"], result: result)
           end
           state["items"] << {"role" => "user", "content" => observations} unless observations.empty?
           session.adopt_edit(state["items"].drop(first))
