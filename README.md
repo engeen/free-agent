@@ -124,4 +124,6 @@ If this server advertises `search_documents`, the model sees `Knowledge__search_
 
 ## Development and license
 
-Run the tests with `bundle exec rake test`. The [original project notes (in Russian)](PROJECT_STATUS.md) cover the porting plan, parity criteria, and implementation history. See the [MIT license](LICENSE) for the distribution terms and copyright notices.
+Run the tests with `bundle exec rake test`. The [original project notes (in Russian)](PROJECT_STATUS.md) cover the porting plan, parity criteria, and implementation history.
+
+The Ruby port and original additions are licensed under the [MIT + No Capture License (MITNC-1.1)](LICENSE). Portions derived from Microsoft FreeHand remain under the [MIT license](LICENSE.FreeHand).
