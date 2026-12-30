@@ -47,7 +47,11 @@ module FreeAgent
         raise
       ensure
         outcome[:duration_ms] = ((Process.clock_gettime(Process::CLOCK_MONOTONIC) - started) * 1000).round
-        append(**outcome, kind: "response", id: id)
+        if outcome.delete(:admission_denied)
+          append(kind: "gateway_denied", id: id, data: outcome[:response])
+        else
+          append(**outcome, kind: "response", id: id)
+        end
       end
     end
 

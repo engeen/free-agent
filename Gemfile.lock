@@ -2,8 +2,19 @@ GEM
   remote: https://rubygems.org/
   specs:
     base64 (0.3.0)
+    jwt (3.3.0)
+      base64
+    mini_portile2 (2.8.9)
     minitest (5.27.0)
+    nio4r (2.8.1)
+    puma (8.2.1)
+      nio4r (~> 2.0)
+    rack (3.2.9)
     rake (13.4.2)
+    sqlite3 (2.11.0)
+      mini_portile2 (~> 2.8.0)
+    sqlite3 (2.11.0-arm64-darwin)
+    sqlite3 (2.11.0-x86_64-linux-gnu)
     websocket-driver (0.8.2)
       base64
       websocket-extensions (>= 0.1.0)
@@ -12,19 +23,32 @@ GEM
 PLATFORMS
   arm64-darwin
   ruby
+  x86_64-linux-gnu
 
 DEPENDENCIES
+  jwt (~> 3.3)
   minitest (~> 5.0)
+  puma (~> 8.0)
+  rack (~> 3.2)
   rake
+  sqlite3 (~> 2.10)
   websocket-driver (~> 0.8)
 
 CHECKSUMS
-  base64 (0.3.0)
+  base64 (0.3.0) sha256=27337aeabad6ffae05c265c450490628ef3ebd4b67be58257393227588f5a97b
   bundler (4.0.14) sha256=d09a0a965cf772266a7e49e83610be7c2f4e49e61134c42a56804bb383cc24b8
-  minitest (5.27.0)
-  rake (13.4.2)
-  websocket-driver (0.8.2)
-  websocket-extensions (0.1.5)
+  jwt (3.3.0) sha256=44cc34fbc341c148233cf66641522b4bce0dfb1ce55e8073f05c56f44f4ee546
+  mini_portile2 (2.8.9) sha256=0cd7c7f824e010c072e33f68bc02d85a00aeb6fce05bb4819c03dfd3c140c289
+  minitest (5.27.0) sha256=2d3b17f8a36fe7801c1adcffdbc38233b938eb0b4966e97a6739055a45fa77d5
+  nio4r (2.8.1) sha256=7ca970108771a5e390395774201714678765f8f7d887dfdc460c517cad465709
+  puma (8.2.1) sha256=cc7dd32aa23331099407b3337600bc6e51612e6f7a0cc7d413f0e1e1fafed7b0
+  rack (3.2.9) sha256=8235c1d08f0c461bedcff4413bbeba888173e5b09e1332ae951c98f0ee460dcc
+  rake (13.4.2) sha256=cb825b2bd5f1f8e91ca37bddb4b9aaf345551b4731da62949be002fa89283701
+  sqlite3 (2.11.0) sha256=2f573986b198efd55373261934ca2e0c13e2eae8703d6e751bd13b3f531f6047
+  sqlite3 (2.11.0-arm64-darwin) sha256=21030e4b4c4df11a7e24b5ad80a2d6af7a0c9a8f0f655c364a21625492570f9c
+  sqlite3 (2.11.0-x86_64-linux-gnu) sha256=4f38857684e582f7c9c1558666b9edcf953c6ada7539c9d349bcc9605fd4755b
+  websocket-driver (0.8.2) sha256=97c556b019bf3410b4961002ac501621e9322d3f8a7bc02161a09301cc4c4146
+  websocket-extensions (0.1.5) sha256=1c6ba63092cda343eb53fc657110c71c754c56484aad42578495227d717a8241
 
 BUNDLED WITH
   4.0.14

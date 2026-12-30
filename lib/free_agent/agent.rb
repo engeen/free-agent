@@ -11,7 +11,8 @@ module FreeAgent
   class Agent
     PRICES = Usage::PRICES
     attr_reader :session
-    def initialize(session, inbox: nil, checkpoint: nil, answer_call: nil, &events)
+    def initialize(session, inbox: nil, checkpoint: nil, answer_call: nil, gateway: nil, &events)
+      @gateway = gateway
       @checkpoint = checkpoint
       @answer_call = answer_call
       @inbox = inbox
@@ -91,7 +92,7 @@ module FreeAgent
       prompt = args.fetch("prompt")
       raise ArgumentError, "Expected a question" unless prompt.is_a?(String) && !prompt.strip.empty?
       return "Cost limit reached" if cfg["max_cost_usd"] && state["cost"] >= cfg["max_cost_usd"]
-      provider = Provider.new(entry, audit: @audit)
+      provider = Provider.new(entry, gateway: @gateway, audit: @audit)
       if entry["operation"] == "decisions"
         images = @files.inputs(args.fetch("files", []))
         raw = provider.request("/decisions", Decisions.request(entry.fetch("model"), args, images))
@@ -120,7 +121,7 @@ module FreeAgent
         raise ArgumentError, "Choose consultation tools from: #{available.join(', ')}"
       end
       child_cfg = entry.merge(cfg.slice("context_mode"), "bash_enabled" => cfg.fetch("bash_enabled", true))
-      provider = Provider.new(child_cfg, audit: @audit, extra_tools: mcp.schemas)
+      provider = Provider.new(child_cfg, gateway: @gateway, audit: @audit, extra_tools: mcp.schemas)
       items = [message]
       text = nil
       incomplete = false
@@ -212,11 +213,11 @@ module FreeAgent
         cfg = state.fetch("config")
         if ENV["FREE_BOT_MANAGED_SESSION"] == "1"
           managed = Settings.read
-          cfg.merge!(managed.slice("connection", "model_catalog", "bash_enabled", "pricing_per_token", "customer_prompt"))
+          cfg.merge!(managed.slice("connection", "reasoning_effort", "model_catalog", "bash_enabled", "pricing_per_token", "customer_prompt"))
           cfg["docker_image"] ||= managed["docker_image"] if managed["docker_image"]
         end
         mcp = SessionMCP.new
-        provider = Provider.new(cfg, inbox: @inbox, audit: @audit, extra_tools: mcp.schemas)
+        provider = Provider.new(cfg, inbox: @inbox, gateway: @gateway, audit: @audit, extra_tools: mcp.schemas)
         session.adopt_edit
         remove_project_context(state) if cfg["context_mode"] == "programmatic"
         waiting = state["pending_question"]

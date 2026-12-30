@@ -27,6 +27,7 @@ module FreeAgent
         o.on("--context-mode MODE", %w[project programmatic], "Initial context: project or programmatic") { |v| @overrides["context_mode"] = v }
         o.on("--docker-image IMAGE", "Run Bash in a persistent Docker sandbox") { |v| @overrides["docker_image"] = v }
         o.on("--system-prompt TEXT", "Override the main system prompt; empty restores the default") { |v| @overrides["system_prompt"] = v }
+        o.on("--gateway[=URL]", "Use a local or remote fa-gateway") { |url| @gateway_url = url || true }
         o.on("--model ID") { |v| @overrides["model"] = v }
         o.on("--provider NAME") { |v| @overrides["provider"] = v }
         o.on("--api-base URL") { |v| @overrides["api_base"] = v }
@@ -40,6 +41,9 @@ module FreeAgent
     def run(argv)
       $stdout.sync = true
       return MCP.run(argv.drop(1)) if argv.first == "mcp"
+      if (index = argv.index("--gateway")) && argv[index + 1].to_s.start_with?("http://", "https://")
+        argv[index, 2] = ["--gateway=#{argv[index + 1]}"]
+      end
       parser.parse!(argv)
       return 0 if @help
       raise ArgumentError, "Use --control-stdio with --json and -p - or --resume-turn" if @control && !(@json && (@prompt == "-" || @continuing))
@@ -47,6 +51,10 @@ module FreeAgent
       ENV["PATH"] = ([File.dirname(@bin)] + ENV.fetch("PATH", "").split(File::PATH_SEPARATOR)).uniq.join(File::PATH_SEPARATOR)
       config = Settings.read
       config.delete("hooks")
+      if @gateway_url
+        @overrides["gateway"] = config.fetch("gateway", {}).merge("enabled" => true)
+        @overrides["gateway"]["url"] = @gateway_url if @gateway_url.is_a?(String)
+      end
       if @overrides["api_base"] && @overrides["api_base"] != config["api_base"]
         config.delete("api_key_env")
       end
@@ -92,7 +100,7 @@ module FreeAgent
         Session.list.each { |p| puts "#{File.basename(File.dirname(p))}\t#{JSON.parse(File.read(p)).dig('config', 'workdir')}" }
         return 0
       when "models"
-        Provider.new(config).request("/models").fetch("data").each { |m| puts m.fetch("id") }
+        Provider.new(config, gateway: gateway_for(config)).request("/models").fetch("data").each { |m| puts m.fetch("id") }
         return 0
       when nil
       else
@@ -127,9 +135,13 @@ module FreeAgent
         if @overrides["api_base"] && @overrides["api_base"] != cfg["api_base"]
           cfg.delete("api_key_env")
         end
+        if ENV["FREE_BOT_MANAGED_SESSION"] == "1"
+          cfg["gateway"] = config["gateway"]
+        end
         cfg.merge!(@overrides)
         @s.save
       end
+      @gateway = gateway_for(@s.state.fetch("config"))
       announce_session
       if @prompt || @continuing
         interactive = ENV.delete("FREE_AGENT_RESTART_INTERACTIVE") == "1"
@@ -139,12 +151,22 @@ module FreeAgent
       end
       interactive_loop
       0
+    rescue Gateway::Error => e
+      event("gateway_error", code: e.code, seconds: e.seconds, quota: e.quota, text: e.message)
+      1
     rescue ArgumentError, KeyError, IOError, JSON::ParserError, APIError, SystemCallError, SocketError, Timeout::Error => e
       warn "free-agent: #{e.message}"
       1
     rescue Interrupt
       warn "Interrupted"
       130
+    end
+
+    def gateway_for(config)
+      options = config["gateway"]
+      return unless options && options.fetch("enabled", true)
+      policy = options.merge(config.slice("identity", "quota"))
+      Gateway::Client.new(policy, events: method(:event)).connect!
     end
 
     def announce_session
@@ -156,6 +178,10 @@ module FreeAgent
     def event(type, data)
       if @json
         puts JSON.generate(data.merge(type: type))
+      elsif type == "gateway_waiting"
+        warn "Rate limit reached. Waiting #{data.fetch('seconds')} seconds."
+      elsif type == "gateway_error"
+        warn data[:text]
       elsif type == "queued"
         warn "Clarification queued"
       elsif type == "delta" && @interactive_output
@@ -196,7 +222,7 @@ module FreeAgent
           JSON.parse($stdin.readline).fetch("updates")
         end
       end
-      agent = Agent.new(@s, inbox: inbox, checkpoint: checkpoint, answer_call: @answer_call) { |t, d| event(t, d) }
+      agent = Agent.new(@s, gateway: @gateway, inbox: inbox, checkpoint: checkpoint, answer_call: @answer_call) { |t, d| event(t, d) }
       status = reply = nil
       loop do
         status, reply = inbox ? interactive_turn(agent, prompt, inbox) : agent.run(prompt, images: images, documents: documents)

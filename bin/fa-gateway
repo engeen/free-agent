@@ -1,0 +1,89 @@
+#!/usr/bin/env ruby
+require_relative "../lib/free_agent/gateway/server"
+
+gateway = FreeAgent::Gateway
+home = gateway::Client.home
+command = ARGV.shift || "status"
+
+def running_gateway?(directory)
+  File.open(File.join(directory, "gateway.lock"), "r") do |lock|
+    !lock.flock(File::LOCK_EX | File::LOCK_NB)
+  end
+rescue Errno::ENOENT
+  false
+end
+
+if %w[stop status stats logs].include?(command) && !ENV.key?("FA_GATEWAY_HOME") && !ENV.key?("FA_GATEWAY_PORT")
+  chat_home = File.expand_path("../../free-chat/storage/gateway", __dir__)
+  active = [home, chat_home].select { |directory| running_gateway?(directory) }
+  abort "Multiple gateways running. Set FA_GATEWAY_HOME to select one." if active.size > 1
+  home = active.first || home
+end
+FileUtils.mkdir_p(home, mode: 0o700)
+config_file = File.join(home, "config.json")
+config = File.file?(config_file) ? JSON.parse(File.read(config_file)) : {}
+host = ENV.fetch("FA_GATEWAY_HOST", config.fetch("host", "127.0.0.1"))
+port = Integer(ENV.fetch("FA_GATEWAY_PORT", config.fetch("port", 7842)))
+secret = ENV["FA_GATEWAY_SECRET"]
+abort "Use a signing secret of at least 32 bytes" if secret && secret.bytesize < 32
+abort "Remote listeners require FA_GATEWAY_SECRET" unless secret || %w[localhost 127.0.0.1 ::1].include?(host)
+pidfile = File.join(home, "gateway.pid")
+case command
+when "serve"
+  lock = File.open(File.join(home, "gateway.lock"), "w", 0o600)
+  abort "Already running" unless lock.flock(File::LOCK_EX | File::LOCK_NB)
+  server = Puma::Server.new(gateway::Server.new(home, secret), nil, min_threads: 0, max_threads: 64)
+  server.add_tcp_listener(host, port)
+  File.write(pidfile, Process.pid, perm: 0o600)
+  at_exit { File.unlink(pidfile) if File.exist?(pidfile) }
+  %w[INT TERM].each { |sig| trap(sig) { server.stop } }
+  server.run.join
+when "start", "status"
+  token = secret ? JWT.encode({exp: Time.now.to_i + 60, identity: {}, models: {}}, secret, "HS256") : ENV["FA_GATEWAY_TOKEN"]
+  url = "http://#{host == '::1' ? '[::1]' : host}:#{port}"
+  client = gateway::Client.new({"url" => url}, token: token, home: home)
+  if command == "start"
+    begin
+      client.connect!(signing_key: secret)
+    rescue FreeAgent::Gateway::Error => e
+      abort e.message
+    end
+  end
+  case client.status
+  when :ready then puts "Running at #{url} (authorized)"
+  when :unauthorized then puts "Running at #{url} (this CLI is not authorized)"
+  when :stopped then abort "Stopped"
+  else abort "Gateway unavailable at #{url}"
+  end
+when "stop"
+  abort "No running gateway in #{home}" unless running_gateway?(home)
+  File.open(File.join(home, "gateway.lock"), "r") do |lock|
+    abort "No running gateway in #{home}" if lock.flock(File::LOCK_EX | File::LOCK_NB)
+    pid = Integer(File.read(pidfile))
+    abort "Invalid gateway PID" unless pid > 1
+    process = IO.popen(["ps", "-p", pid.to_s, "-o", "command="], &:read).strip
+    abort "PID #{pid} does not match fa-gateway serve" unless process.match?(%r{(?:^|[ /])fa-gateway serve$})
+    Process.kill("TERM", pid)
+    deadline = Process.clock_gettime(Process::CLOCK_MONOTONIC) + 15
+    until lock.flock(File::LOCK_EX | File::LOCK_NB)
+      abort "Gateway PID #{pid} is still stopping" if Process.clock_gettime(Process::CLOCK_MONOTONIC) >= deadline
+      sleep 0.1
+    end
+    puts "Stopped gateway PID #{pid} (#{home})"
+  end
+when "stats"
+  db = SQLite3::Database.new(File.join(home, "gateway.sqlite3"), readonly: true)
+  filters = {}
+  until ARGV.empty?
+    key = ARGV.shift.delete_prefix("--")
+    abort "Expected --user, --project, --model or --provider and a value" unless %w[user project model provider].include?(key) && ARGV.first
+    filters[key] = ARGV.shift
+  end
+  clause = filters.empty? ? "" : " WHERE " + filters.keys.map { |key| "#{key}=?" }.join(" AND ")
+  db.results_as_hash = true
+  puts JSON.pretty_generate(db.execute("SELECT state,count(*) AS requests,sum(input) AS input,sum(output) AS output,sum(cost) AS cost_usd FROM requests#{clause} GROUP BY state", filters.values))
+when "logs"
+  puts File.read(File.join(home, "gateway.log"))
+else
+  abort "Usage: fa-gateway start|serve|status|stop|logs|stats"
+end

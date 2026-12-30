@@ -2,6 +2,8 @@ require "json"
 require "net/http"
 require "uri"
 require_relative "audit"
+require_relative "transport"
+require_relative "gateway/client"
 require_relative "connections"
 require_relative "bash"
 require_relative "stream"
@@ -22,7 +24,8 @@ module FreeAgent
   class Provider
     attr_reader :cfg
 
-    def initialize(cfg, inbox: nil, audit: nil, extra_tools: [])
+    def initialize(cfg, inbox: nil, audit: nil, extra_tools: [], gateway: nil)
+      @gateway = gateway
       @extra_tools = extra_tools
       @audit = audit
       @inbox = inbox
@@ -81,6 +84,7 @@ module FreeAgent
         suffix = "/chat/completions"
         body = {model: cfg.fetch("model"), messages: [{"role" => "system", "content" => instructions}] + chat(items),
                 tools: schemas.map { |schema| {type: "function", function: schema} }}
+        body[:reasoning_effort] = cfg["reasoning_effort"] if cfg["reasoning_effort"]
         body.merge!(cfg.fetch("request_extra", {}).transform_keys(&:to_sym))
       when "anthropic"
         suffix = "/messages"
@@ -134,7 +138,7 @@ module FreeAgent
         headers.delete("x-api-key")
         headers["Authorization"] = "Basic " + Base64.strict_encode64("#{ENV.fetch('FREE_BOT_PROVIDER_LOGIN')}:#{key}")
       end
-      if steerable && @inbox && !@inbox.ws_disabled && ResponseSocket.enabled?(cfg, uri)
+      if !@gateway && steerable && @inbox && !@inbox.ws_disabled && ResponseSocket.enabled?(cfg, uri)
         begin
           timeout = cfg.fetch("stream_idle_timeout_ms", 300_000) / 1000.0
           return ResponseSocket.new(uri, @inbox, timeout).complete(headers, body, &listener)
@@ -145,33 +149,16 @@ module FreeAgent
       end
       attempt = 0
       begin
-        http = Net::HTTP.new(uri.host, uri.port)
-        http.use_ssl = uri.is_a?(URI::HTTPS)
-        http.open_timeout = 15
-        http.read_timeout = cfg.fetch("stream_idle_timeout_ms", 300_000) / 1000.0
-        req = (body ? Net::HTTP::Post : Net::HTTP::Get).new(uri.request_uri, headers)
-        req.body = JSON.generate(body) if body
         operation = lambda do |outcome|
-          http.request(req) do |res|
-            outcome[:status] = res.code.to_i
-            unless res.is_a?(Net::HTTPSuccess)
-              begin
-                outcome[:response] = JSON.parse(res.body.to_s)
-              rescue JSON::ParserError
-                outcome[:response] = res.body.to_s
-              end
-              raise APIError.new(res.code.to_i, res.body.to_s[0, 1000])
-            end
-            if res["content-type"].to_s.include?("text/event-stream")
-              stream = Stream.new(cfg.fetch("provider"), &listener)
-              res.read_body { |chunk| stream.feed(chunk) }
-              break stream.finish
-            end
-            break JSON.parse(res.body)
+          if @gateway
+            @gateway.request(cfg, uri, headers, body, outcome, &listener)
+          else
+            Transport.request(uri, headers, body, cfg, outcome, &listener)
           end
         end
         @audit ? @audit.request(uri, body, cfg, &operation) : operation.call({})
       rescue IOError, SystemCallError, SocketError, Timeout::Error, APIError => e
+        raise if @gateway
         raise if e.is_a?(APIError) && !([408, 429].include?(e.status) || e.status >= 500)
         raise if attempt >= cfg.fetch("request_max_retries", 4)
         sleep [0.25 * 2**attempt, 5].min
