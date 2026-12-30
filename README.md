@@ -1,5 +1,7 @@
 # free-agent
 
+[Working demo](https://chat.pubbup.net) — Start a conversation with the bot in Free Chat and ask follow-up questions. Each user has a $2 daily usage limit.
+
 **free-agent** is a Ruby port of the [Microsoft FreeHand](https://github.com/microsoft/FreeHand) agent core and CLI. Give it a task and it can run Bash commands, work with files, consult another model, or pause to ask you a question. Sessions persist across runs. Use it interactively in a terminal, pipe input from another command, or embed the same executable in an application that exchanges JSON events with the agent.
 
 Bash can run directly in your project directory or in a persistent Docker sandbox. The sandbox lets an application keep a workspace across turns while the host handles model credentials and API requests.
